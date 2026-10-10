@@ -1,14 +1,8 @@
 {
   "permissions": {
     "allow": [
-      "Read(//home/george9874/repos/yapbay/**)",
-      "Read(//home/george9874/repos/yapbay-solana/**)",
-      "Read(//home/george9874/repos/solanacolombia-www/**)",
-      "Read(//home/george9874/repos/pricing/**)",
-      "Read(//home/george9874/repos/pushflip/**)",
       "Bash(mv .npmrc .npmrc.bak)",
       "Bash(mv .npmrc.bak .npmrc)",
-      "Read(//home/george9874/repos/bcp-api/**)",
       "Bash(pg_lsclusters)",
       "Bash(dpkg -l)",
       "Read(//usr/lib/**)",
@@ -26,8 +20,6 @@
       "Bash(sudo pg_upgradecluster 17 main)",
       "Bash(sudo pg_dropcluster 17 main --stop)",
       "Bash(PGPASSWORD=REDACTED_PGPASSWORD psql -h 127.0.0.1 -p 15433 -U yapbay -d yapbay -c \"UPDATE migrations SET checksum = 'c2182235ac5b2f259dd4fb18fb08a28be08f336e28ae9f083d0f0a19fd1fdd3b' WHERE filename = '0033-2026-04-06-create-migrations-tracking-table.sql';\")",
-      "Read(//home/george9874/.claude/projects/**)",
-      "Read(//home/george9874/repos/**)",
       "Bash(command -v shellcheck)",
       "Bash(shellcheck --version)",
       "Bash(command -v podman)",
@@ -38,7 +30,6 @@
       "Bash(actionlint .github/workflows/deploy.yml)",
       "Bash(yarn add:*)",
       "Bash(yarn remove:*)",
-      "Read(//home/george9874/.local/bin/**)",
       "Bash(export PATH=\"$HOME/.local/bin:$PATH\")",
       "Bash(yarn build:*)",
       "Bash(yarn test:*)",
@@ -62,19 +53,11 @@
       "Bash(pnpm audit:*)",
       "Bash(pnpm check:coercion)",
       "Bash(pnpm hooks:install)",
-      "Bash(rsync -e 'ssh -p 2222' -az /home/george9874/repos/yapbay-api/Containerfile /home/george9874/repos/yapbay-api/package.json /home/george9874/repos/yapbay-api/pnpm-lock.yaml /home/george9874/repos/yapbay-api/.npmrc george9874@192.99.247.151:/tmp/yapbay-containerfile-test/)",
-      "Bash(rsync -e 'ssh -p 2222' -az --exclude node_modules --exclude dist --exclude .git --exclude logs --exclude backups . george9874@192.99.247.151:/tmp/yapbay-containerfile-test/)",
       "Bash(pnpm lint:shell)",
       "Bash(GIT_SEQUENCE_EDITOR=\"sed -i -e '/^pick e4c402e/d' -e '/^pick d244f95/d'\" git rebase -i a933d0c)"
     ],
     "additionalDirectories": [
-      "/home/george9874/repos/yapbay",
-      "/home/george9874/repos/pricing",
-      "/home/george9874/repos/solanacolombia-www",
-      "/home/george9874/repos/yapbay-solana",
-      "/home/george9874/repos/pushflip",
-      "/tmp",
-      "/home/george9874/repos/yapbay-api/docs"
+      "/tmp"
     ]
   },
   "hooks": {

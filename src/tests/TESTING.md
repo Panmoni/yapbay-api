@@ -6,16 +6,16 @@ This document provides comprehensive guidance for testing the YapBay API, with a
 
 ## Test-Database Safeguard
 
-All test runs are gated by [src/tests/setup.ts](./setup.ts), registered globally via `.mocharc.json`. Before any test body executes, the guard aborts the run unless **all** of these hold:
+The rules live in [src/tests/utils/testDbGuard.ts](./utils/testDbGuard.ts). Mocha runs them from [src/tests/setup.ts](./setup.ts), registered via `.mocharc.json`; the standalone scripts `scripts/test-deadline.ts` and `scripts/test-escrow-monitoring.ts` run them through their first import, `scripts/lib/requireTestDb.ts`, before any DB or chain connection. The guard aborts the run unless **all** of these hold:
 
 - `POSTGRES_URL` is set and parseable.
 - `NODE_ENV` is not `production`.
-- The URL host does not appear in the comma-separated `YAPBAY_PROD_DB_HOSTS` blocklist (use this to explicitly list known-prod hosts and refuse them).
+- The DB host (as pg resolves it, including a `?host=` parameter or `PGHOST` fallback) does not appear in the comma-separated `YAPBAY_PROD_DB_HOSTS` blocklist (use this to explicitly list known-prod hosts and refuse them).
 - The database name ends in `_test` (e.g. `yapbay_test`).
 
-To bypass the `_test` suffix requirement during local experimentation, set `YAPBAY_TEST_DB_OVERRIDE=1`. A loud warning is logged. The production and host-allowlist checks cannot be bypassed.
+To bypass the `_test` suffix requirement during local experimentation, set `YAPBAY_TEST_DB_OVERRIDE=1`. A loud warning is logged. The production and host-blocklist checks cannot be bypassed.
 
-The guard runs for **every** entrypoint — `npm test`, `npm run test:blockchain`, `npm run test:deadline`, etc. — because Mocha always loads `.mocharc.json`.
+The guard runs for every Mocha entrypoint that loads `.mocharc.json` or `.mocharc.integration.json` (`npm test`, `npm run test:integration`, `npm run test:blockchain`), and for `npm run test:deadline` and `npm run test:escrow-monitoring`. Profiles run with `--no-config` (`test:property`, `test:contract`, Stryker) skip it and must not touch the DB.
 
 
 ## Table of Contents

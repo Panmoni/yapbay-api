@@ -1,7 +1,6 @@
-import * as dotenv from 'dotenv';
+// Load env exactly as src/db does, so the guard checks the pool's POSTGRES_URL.
+import '../config/env';
 import { assertTestDatabase } from './utils/testDbGuard';
-
-dotenv.config();
 
 /**
  * Test-database safeguard (see ./utils/testDbGuard.ts for the rules).

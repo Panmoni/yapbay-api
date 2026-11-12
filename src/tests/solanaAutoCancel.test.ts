@@ -28,6 +28,8 @@ const coder = new BorshCoder(idlJson as Idl);
 const programId = Keypair.generate().publicKey;
 const usdcMint = Keypair.generate().publicKey;
 const HOUR = 3600;
+const NOW_MS = Date.UTC(2026, 10, 12, 12, 0, 0);
+const CLUSTER_NOW_SEC = NOW_MS / 1000;
 
 function escrowFixture(overrides: Partial<OnchainEscrow> = {}): OnchainEscrow {
   return {
@@ -76,18 +78,26 @@ describe('Solana auto-cancel: eligibility', () => {
 
   it('cancels a Created escrow once the deposit deadline plus delay has passed', () => {
     const e = escrowFixture({ arbitrator: arb, depositDeadline: now - HOUR - 1 });
-    expect(decideAutoCancel(e, arb, now, HOUR)).to.deep.equal({ eligible: true, state: 'Created' });
+    expect(decideAutoCancel(e, arb, now, HOUR, now)).to.deep.equal({
+      eligible: true,
+      state: 'Created',
+    });
   });
 
   it('waits until strictly past deadline plus delay, like the program', () => {
     const e = escrowFixture({ arbitrator: arb, depositDeadline: now - HOUR });
-    expect(decideAutoCancel(e, arb, now, HOUR).eligible).to.equal(false);
-    expect(decideAutoCancel({ ...e, depositDeadline: now }, arb, now, 0).eligible).to.equal(false);
+    expect(decideAutoCancel(e, arb, now, HOUR, now).eligible).to.equal(false);
+    expect(decideAutoCancel({ ...e, depositDeadline: now }, arb, now, 0, now).eligible).to.equal(
+      false,
+    );
   });
 
   it('cancels a Funded escrow past the fiat deadline plus delay when fiat is unpaid', () => {
     const e = escrowFixture({ arbitrator: arb, state: 'Funded', fiatDeadline: now - 2 * HOUR });
-    expect(decideAutoCancel(e, arb, now, HOUR)).to.deep.equal({ eligible: true, state: 'Funded' });
+    expect(decideAutoCancel(e, arb, now, HOUR, now)).to.deep.equal({
+      eligible: true,
+      state: 'Funded',
+    });
   });
 
   it('never cancels a Funded escrow whose fiat is marked paid', () => {
@@ -97,17 +107,23 @@ describe('Solana auto-cancel: eligibility', () => {
       fiatDeadline: now - 2 * HOUR,
       fiatPaid: true,
     });
-    expect(decideAutoCancel(e, arb, now, HOUR).eligible).to.equal(false);
+    expect(decideAutoCancel(e, arb, now, HOUR, now).eligible).to.equal(false);
   });
 
   it('never cancels a Disputed escrow, which the program would close without refunding', () => {
     const e = escrowFixture({ arbitrator: arb, state: 'Disputed', depositDeadline: 1 });
-    expect(decideAutoCancel(e, arb, now, HOUR).eligible).to.equal(false);
+    expect(decideAutoCancel(e, arb, now, HOUR, now).eligible).to.equal(false);
+  });
+
+  it('waits for finalized cluster time to pass the deadline, whatever the local clock says', () => {
+    const e = escrowFixture({ arbitrator: arb, state: 'Funded', fiatDeadline: now - 5 * HOUR });
+    expect(decideAutoCancel(e, arb, now, HOUR, e.fiatDeadline).eligible).to.equal(false);
+    expect(decideAutoCancel(e, arb, now, HOUR, e.fiatDeadline + 1).eligible).to.equal(true);
   });
 
   it('skips an escrow whose arbitrator is not this service', () => {
     const e = escrowFixture({ depositDeadline: 1 });
-    expect(decideAutoCancel(e, arb, now, HOUR).eligible).to.equal(false);
+    expect(decideAutoCancel(e, arb, now, HOUR, now).eligible).to.equal(false);
   });
 });
 
@@ -199,6 +215,16 @@ class StubConnection {
     return keys.map((k) => this.accounts.get(k.toBase58()) ?? null);
   }
 
+  clusterTime: number | null = CLUSTER_NOW_SEC;
+
+  async getSlot() {
+    return 1;
+  }
+
+  async getBlockTime() {
+    return this.clusterTime;
+  }
+
   async getLatestBlockhash() {
     return { blockhash: Keypair.generate().publicKey.toBase58(), lastValidBlockHeight: 100 };
   }
@@ -220,7 +246,6 @@ class StubConnection {
 
 describe('Solana auto-cancel: monitor run against the DB', () => {
   const arbitrator = Keypair.generate();
-  const NOW_MS = Date.UTC(2026, 10, 12, 12, 0, 0);
   const nowSec = NOW_MS / 1000;
   let networkId: number;
   const createdEscrowIds: number[] = [];
@@ -247,7 +272,8 @@ describe('Solana auto-cancel: monitor run against the DB', () => {
     conn: StubConnection,
     onchain: Partial<OnchainEscrow>,
     dbState = 'CREATED',
-  ): Promise<{ dbId: number; escrow: OnchainEscrow; pda: PublicKey }> {
+    tradeOpen = false,
+  ): Promise<{ dbId: number; escrow: OnchainEscrow; pda: PublicKey; tradeId: number }> {
     const seller = await createTestAccount(pool);
     const buyer = await createTestAccount(pool);
     const offer = await createTestOffer(pool, {
@@ -259,11 +285,16 @@ describe('Solana auto-cancel: monitor run against the DB', () => {
       network_id: networkId,
       leg1_seller_account_id: seller.id,
       leg1_buyer_account_id: buyer.id,
-      // The deadline job has already flipped the trade; funds are still locked.
-      overall_status: 'CANCELLED',
-      leg1_state: 'CANCELLED',
+      // By default the deadline job has already flipped the trade; funds are
+      // still locked on-chain.
+      overall_status: tradeOpen ? 'IN_PROGRESS' : 'CANCELLED',
+      leg1_state: tradeOpen ? 'FIAT_PAID' : 'CANCELLED',
     });
     tradeIds.push(trade.id);
+    await pool.query('UPDATE trades SET leg1_escrow_onchain_id = $1 WHERE id = $2', [
+      String(trade.id * 1000),
+      trade.id,
+    ]);
 
     const escrow = escrowFixture({
       escrowId: BigInt(trade.id * 1000),
@@ -298,7 +329,7 @@ describe('Solana auto-cancel: monitor run against the DB', () => {
       lamports: 1,
       owner: programId,
     });
-    return { dbId: rows[0].id, escrow, pda };
+    return { dbId: rows[0].id, escrow, pda, tradeId: trade.id };
   }
 
   function run(conn: StubConnection) {
@@ -452,6 +483,75 @@ describe('Solana auto-cancel: monitor run against the DB', () => {
     expect(summary).to.include({ cancelled: 1 });
     expect(conn.sent).to.have.length(1);
     expect(conn.sent[0].instructions[0].keys[2].pubkey.equals(good.pda)).to.equal(true);
+  });
+
+  it('sends nothing while finalized cluster time lags behind the deadline', async () => {
+    const conn = new StubConnection();
+    const { escrow } = await seedEscrow(conn, {
+      state: 'Funded',
+      fiatDeadline: nowSec - 5 * HOUR,
+    });
+    conn.clusterTime = escrow.fiatDeadline;
+    await run(conn);
+    expect(conn.sent).to.have.length(0);
+    conn.clusterTime = null;
+    const summary = await run(conn);
+    expect(summary.batchErrors).to.be.greaterThan(0);
+    expect(conn.sent).to.have.length(0);
+  });
+
+  it('cancels the still-open trade leg in the same transaction', async () => {
+    const conn = new StubConnection();
+    const { tradeId } = await seedEscrow(
+      conn,
+      { state: 'Funded', fiatDeadline: nowSec - 2 * HOUR },
+      'FUNDED',
+      true,
+    );
+    await run(conn);
+    const { rows } = await pool.query(
+      'SELECT overall_status, leg1_state, cancelled FROM trades WHERE id = $1',
+      [tradeId],
+    );
+    expect(rows[0]).to.deep.equal({
+      overall_status: 'CANCELLED',
+      leg1_state: 'CANCELLED',
+      cancelled: true,
+    });
+    const { rows: audit } = await pool.query(
+      'SELECT actor, deadline_field FROM trade_cancellations WHERE trade_id = $1',
+      [tradeId],
+    );
+    expect(audit).to.deep.equal([{ actor: 'system', deadline_field: 'onchain_auto_cancel' }]);
+  });
+
+  it('reconciles a landed signature that is not the newest attempt', async () => {
+    const conn = new StubConnection();
+    const { dbId, escrow, pda } = await seedEscrow(conn, { depositDeadline: nowSec - 5 * HOUR });
+    conn.accounts.delete(pda.toBase58());
+    const landedSig = 'L'.repeat(87);
+    conn.landed.add(landedSig);
+    for (const [status, sig] of [
+      ['PENDING', landedSig],
+      ['PENDING', 'F'.repeat(87)],
+      ['FAILED', 'F'.repeat(87)],
+    ]) {
+      await pool.query(
+        `INSERT INTO contract_auto_cancellations (escrow_id, network_id, transaction_hash, status)
+         VALUES ($1, $2, $3, $4)`,
+        [escrow.escrowId.toString(), networkId, sig, status],
+      );
+    }
+    const summary = await run(conn);
+    expect(summary.reconciled).to.equal(1);
+    const { rows } = await pool.query(
+      `SELECT transaction_hash FROM contract_auto_cancellations
+        WHERE escrow_id = $1 AND status = 'SUCCESS'`,
+      [escrow.escrowId.toString()],
+    );
+    expect(rows.map((r) => r.transaction_hash)).to.deep.equal([landedSig]);
+    const { rows: esc } = await pool.query('SELECT state FROM escrows WHERE id = $1', [dbId]);
+    expect(esc[0].state).to.equal('AUTO_CANCELLED');
   });
 
   it('skips the run while another holds the network lock', async () => {

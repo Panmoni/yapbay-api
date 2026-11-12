@@ -20,12 +20,11 @@ const _NETWORK_NAME = USE_TESTNET ? 'Alfajores Testnet' : 'Celo Mainnet';
  * every eligibility check false and silently stop all auto-cancels.
  */
 function envInt(name: string, fallback: number, min: number): number {
-  const raw = process.env[name];
-  const n = raw === undefined ? Number.NaN : Number(raw);
-  if (Number.isInteger(n) && n >= min) {
-    return n;
+  const raw = process.env[name]?.trim();
+  if (raw && /^\d+$/.test(raw) && Number(raw) >= min) {
+    return Number(raw);
   }
-  if (raw !== undefined) {
+  if (raw) {
     console.warn(`[EscrowMonitor] Invalid ${name}=${raw}; using ${fallback}`);
   }
   return fallback;
@@ -177,6 +176,13 @@ export class EscrowMonitoringService {
     if (!(network?.programId && network.usdcMint)) {
       throw new Error(`Solana network ${this.networkId} has no program_id or usdc_mint configured`);
     }
+    // A wrong key would make every escrow ineligible and stop refunds silently.
+    const keypairAddress = this.arbitratorKeypair.publicKey.toBase58();
+    if (network.arbitratorAddress && network.arbitratorAddress !== keypairAddress) {
+      throw new Error(
+        `Solana network ${this.networkId}: arbitrator keypair ${keypairAddress} does not match networks.arbitrator_address ${network.arbitratorAddress}`,
+      );
+    }
 
     const summary = await runSolanaAutoCancel({
       networkId: this.networkId,
@@ -188,9 +194,7 @@ export class EscrowMonitoringService {
       batchSize: envInt('ESCROW_MONITOR_BATCH_SIZE', 50, 1),
     });
 
-    console.log(
-      `[EscrowMonitor] Solana network ${this.networkId}: ${summary.candidates} open escrows checked, ${summary.cancelled} cancelled, ${summary.failed} failed`,
-    );
+    console.log(`[EscrowMonitor] Solana network ${this.networkId}: ${JSON.stringify(summary)}`);
   }
 
   /**

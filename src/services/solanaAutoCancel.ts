@@ -7,12 +7,14 @@ import {
   Transaction,
   TransactionInstruction,
 } from '@solana/web3.js';
+import type { PoolClient } from 'pg';
 import idlJson from '../contracts/solana/idl.json';
 import pool from '../db';
 
 /**
  * Solana escrow auto-cancel: finds expired escrows on one Solana network and
- * sends the program's `auto_cancel` instruction, signed by the arbitrator.
+ * sends the program's `auto_cancel` instruction, signed by the arbitrator
+ * keypair (SolanaService.getArbitratorKeypair, as PAN-334 specifies).
  *
  * The on-chain escrow account is the source of truth. The DB only supplies
  * candidates; every decision re-reads the account. `auto_cancel` closes the
@@ -25,10 +27,17 @@ import pool from '../db';
  * refund goes wherever this code points it, so both are derived from the
  * on-chain `escrow.seller`, never from the DB.
  *
- * Once eligible, an escrow's state is frozen: funding needs now <= deposit
- * deadline (lib.rs:248), marking fiat paid needs now <= fiat deadline
- * (lib.rs:324), and a dispute needs fiat paid (lib.rs:661-664). So the account
- * read before signing cannot turn Disputed underneath the send.
+ * The program would also accept a Disputed escrow and close it without moving
+ * the vault funds (it rejects only terminal states, lib.rs:1341-1347; the
+ * refund runs only for Funded, lib.rs:1363). A dispute needs fiat marked paid
+ * (lib.rs:661-664), and marking paid needs cluster time <= fiat deadline
+ * (lib.rs:324). So an escrow is only eligible once FINALIZED CLUSTER time is
+ * past its deadline: from then on no transaction can move it to Disputed, and
+ * the account read here cannot change state underneath the send.
+ *
+ * Known limit: candidates come from escrows.state, which client-reported
+ * transactions can move to a terminal value. Such an escrow drops out of
+ * auto-cancel; the seller can still call `cancel_escrow` themselves.
  */
 
 export const TOKEN_PROGRAM_ID = new PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA');
@@ -41,6 +50,8 @@ const MAX_ACCOUNTS_PER_RPC = 100;
 
 /** Advisory-lock namespace for the per-network auto-cancel run. */
 const AUTO_CANCEL_LOCK_NAMESPACE = 334_001;
+
+const U64_MAX = 2n ** 64n - 1n;
 
 export type OnchainEscrowState =
   | 'Created'
@@ -63,7 +74,7 @@ export interface OnchainEscrow {
 
 export type AutoCancelDecision =
   | { eligible: true; state: 'Created' | 'Funded' }
-  | { eligible: false; reason: string };
+  | { anomalous: boolean; eligible: false; reason: string };
 
 export interface SolanaAutoCancelCandidate {
   /** escrows.id */
@@ -71,6 +82,8 @@ export interface SolanaAutoCancelCandidate {
   escrowOnchainId: string;
   escrowPda: string | null;
   sellerAddress: string;
+  /** escrows.trade_id (trades.id) */
+  tradeDbId: number;
   tradeOnchainId: string;
 }
 
@@ -88,12 +101,28 @@ export interface SolanaAutoCancelConfig {
 }
 
 export interface SolanaAutoCancelSummary {
+  /** Escrows skipped for a reason that means misconfiguration or bad data. */
+  anomalies: number;
+  batchErrors: number;
   cancelled: number;
   candidates: number;
   failed: number;
+  /** Escrow accounts already closed on-chain. */
+  missing: number;
   /** Earlier landed cancels whose SUCCESS was recorded on this run. */
   reconciled: number;
   skippedLocked: boolean;
+}
+
+type LandedStatus = 'landed' | 'not_landed' | 'unknown';
+
+interface AttemptHistory {
+  /** Newest attempt is PENDING and under two minutes old: a send may be in flight. */
+  inFlight: boolean;
+  /** Newest attempt is FAILED and under an hour old: wait before retrying. */
+  recentFailure: boolean;
+  /** Every signature recorded for this escrow, when none has a SUCCESS row. */
+  unsettledSignatures: string[];
 }
 
 function coderFor(programId: PublicKey): BorshCoder {
@@ -127,43 +156,49 @@ export function decodeEscrowAccount(coder: BorshCoder, data: Buffer): OnchainEsc
 /**
  * The program's `auto_cancel` preconditions (lib.rs:1333-1360: arbitrator,
  * Created past deposit deadline, Funded past fiat deadline with fiat unpaid),
- * plus the off-chain delay buffer, plus two stricter rules of our own:
- * - Only Created and Funded are eligible. The program rejects only terminal
- *   states (lib.rs:1341-1347), so it would accept a Disputed escrow and close
- *   it without moving the vault funds (the refund runs only for Funded,
- *   lib.rs:1363).
+ * plus stricter rules of our own:
+ * - Only Created and Funded are eligible (see the file header on Disputed).
+ * - Finalized cluster time must be past the deadline, not just local time.
+ * - Local time must be past deadline plus the configured delay.
  * - A zero deadline is never eligible.
- * The comparison is strict, like the program's `current_time > deadline`.
+ * Comparisons are strict, like the program's `current_time > deadline`.
  */
 export function decideAutoCancel(
   escrow: OnchainEscrow,
   arbitrator: PublicKey,
   nowSec: number,
   delaySec: number,
+  clusterSec: number,
 ): AutoCancelDecision {
+  const skip = (reason: string, anomalous = false): AutoCancelDecision => ({
+    eligible: false,
+    reason,
+    anomalous,
+  });
   if (!escrow.arbitrator.equals(arbitrator)) {
-    return { eligible: false, reason: 'escrow arbitrator is not this service keypair' };
+    return skip(`escrow arbitrator ${escrow.arbitrator.toBase58()} is not this service`, true);
   }
+  let deadline: number;
   if (escrow.state === 'Created') {
-    if (escrow.depositDeadline <= 0) {
-      return { eligible: false, reason: 'no deposit deadline' };
-    }
-    return nowSec - escrow.depositDeadline > delaySec
-      ? { eligible: true, state: 'Created' }
-      : { eligible: false, reason: 'deposit deadline plus delay not reached' };
-  }
-  if (escrow.state === 'Funded') {
+    deadline = escrow.depositDeadline;
+  } else if (escrow.state === 'Funded') {
     if (escrow.fiatPaid) {
-      return { eligible: false, reason: 'fiat marked paid' };
+      return skip('fiat marked paid');
     }
-    if (escrow.fiatDeadline <= 0) {
-      return { eligible: false, reason: 'no fiat deadline' };
-    }
-    return nowSec - escrow.fiatDeadline > delaySec
-      ? { eligible: true, state: 'Funded' }
-      : { eligible: false, reason: 'fiat deadline plus delay not reached' };
+    deadline = escrow.fiatDeadline;
+  } else {
+    return skip(`state ${escrow.state} is not auto-cancellable`);
   }
-  return { eligible: false, reason: `state ${escrow.state} is not auto-cancellable` };
+  if (deadline <= 0) {
+    return skip(`${escrow.state} escrow has no deadline`, true);
+  }
+  if (!(clusterSec > deadline)) {
+    return skip('finalized cluster time not past deadline');
+  }
+  if (!(nowSec - deadline > delaySec)) {
+    return skip('deadline plus delay not reached');
+  }
+  return { eligible: true, state: escrow.state };
 }
 
 export function deriveEscrowPda(
@@ -249,7 +284,7 @@ export function buildAutoCancelInstruction(params: {
  */
 async function getCandidates(networkId: number): Promise<SolanaAutoCancelCandidate[]> {
   const { rows } = await pool.query(
-    `SELECT id, escrow_onchain_id, trade_onchain_id, escrow_pda, seller_address
+    `SELECT id, trade_id, escrow_onchain_id, trade_onchain_id, escrow_pda, seller_address
        FROM escrows
       WHERE network_id = $1
         AND network_family = 'solana'
@@ -261,6 +296,7 @@ async function getCandidates(networkId: number): Promise<SolanaAutoCancelCandida
   );
   return rows.map((r) => ({
     dbId: r.id,
+    tradeDbId: r.trade_id,
     escrowOnchainId: r.escrow_onchain_id,
     tradeOnchainId: r.trade_onchain_id,
     escrowPda: r.escrow_pda,
@@ -268,11 +304,73 @@ async function getCandidates(networkId: number): Promise<SolanaAutoCancelCandida
   }));
 }
 
+/**
+ * Attempt history per escrow on this network, keyed by on-chain escrow id.
+ * Drives the in-flight guard, the hourly retry backoff, and the reconcile of
+ * landed signatures this service never recorded as SUCCESS.
+ */
+async function getAttemptHistory(networkId: number): Promise<Map<string, AttemptHistory>> {
+  const { rows } = await pool.query(
+    `WITH ranked AS (
+       SELECT escrow_id, status, transaction_hash, created_at,
+              ROW_NUMBER() OVER (PARTITION BY escrow_id ORDER BY id DESC) AS rn
+         FROM contract_auto_cancellations
+        WHERE network_id = $1
+     )
+     SELECT escrow_id,
+            bool_or(rn = 1 AND status = 'PENDING'
+                    AND created_at > NOW() - INTERVAL '2 minutes') AS in_flight,
+            bool_or(rn = 1 AND status = 'FAILED'
+                    AND created_at > NOW() - INTERVAL '1 hour') AS recent_failure,
+            bool_or(status = 'SUCCESS') AS settled,
+            array_agg(DISTINCT transaction_hash)
+              FILTER (WHERE transaction_hash IS NOT NULL) AS signatures
+       FROM ranked
+      GROUP BY escrow_id`,
+    [networkId],
+  );
+  return new Map(
+    rows.map((r) => [
+      String(r.escrow_id),
+      {
+        inFlight: r.in_flight,
+        recentFailure: r.recent_failure,
+        unsettledSignatures: r.settled ? [] : (r.signatures ?? []),
+      },
+    ]),
+  );
+}
+
+/** Cluster status of a signature. 'unknown' when the status RPC itself failed. */
+async function landedStatus(connection: Connection, signatures: string[]): Promise<LandedStatus[]> {
+  try {
+    const { value } = await connection.getSignatureStatuses(signatures, {
+      searchTransactionHistory: true,
+    });
+    return value.map((s) =>
+      s !== null &&
+      s.err === null &&
+      (s.confirmationStatus === 'confirmed' || s.confirmationStatus === 'finalized')
+        ? 'landed'
+        : 'not_landed',
+    );
+  } catch (error) {
+    console.error(`[EscrowMonitor] Could not read status of ${signatures.join(', ')}:`, error);
+    return signatures.map(() => 'unknown');
+  }
+}
+
+/** Finalized cluster block time in unix seconds, or null when it cannot be read. */
+async function finalizedClusterTime(connection: Connection): Promise<number | null> {
+  const slot = await connection.getSlot('finalized');
+  return connection.getBlockTime(slot);
+}
+
 async function insertAttempt(
   networkId: number,
   escrowId: bigint,
-  status: 'PENDING' | 'SUCCESS' | 'FAILED',
-  signature: string | null,
+  status: 'PENDING' | 'FAILED',
+  signature: string,
   errorMessage: string | null,
 ): Promise<void> {
   await pool.query(
@@ -283,7 +381,39 @@ async function insertAttempt(
   );
 }
 
-/** SUCCESS row and the escrow's terminal state land together or not at all. */
+/** Cancel the trade leg funded by this escrow, if the trade is still open. */
+async function cancelTradeLeg(
+  client: PoolClient,
+  networkId: number,
+  candidate: SolanaAutoCancelCandidate,
+): Promise<void> {
+  for (const leg of ['leg1', 'leg2'] as const) {
+    const { rowCount } = await client.query(
+      `UPDATE trades
+          SET ${leg}_state = 'CANCELLED', ${leg}_cancelled_at = NOW(),
+              overall_status = 'CANCELLED', cancelled = TRUE, updated_at = NOW()
+        WHERE id = $1 AND network_id = $2 AND overall_status = 'IN_PROGRESS'
+          AND ${leg}_escrow_onchain_id = $3
+          AND ${leg}_state NOT IN ('RELEASED', 'CANCELLED', 'RESOLVED')`,
+      [candidate.tradeDbId, networkId, candidate.escrowOnchainId],
+    );
+    if (rowCount) {
+      await client.query(
+        `INSERT INTO trade_cancellations (trade_id, network_id, actor, deadline_field)
+         VALUES ($1, $2, 'system', 'onchain_auto_cancel')`,
+        [candidate.tradeDbId, networkId],
+      );
+      return;
+    }
+  }
+}
+
+/**
+ * SUCCESS row, the escrow's terminal state and the trade cancel land together
+ * or not at all. The trade update mirrors the EVM listener's EscrowCancelled
+ * handling (src/listener/events.ts:561); it covers trades the deadline job did
+ * not cancel (job not scheduled, or leg FIAT_PAID in the DB but not on-chain).
+ */
 async function recordSuccess(
   networkId: number,
   candidate: SolanaAutoCancelCandidate,
@@ -291,6 +421,7 @@ async function recordSuccess(
   signature: string,
 ): Promise<void> {
   const client = await pool.connect();
+  let broken = false;
   try {
     await client.query('BEGIN');
     await client.query(
@@ -299,23 +430,32 @@ async function recordSuccess(
        VALUES ($1, $2, $3, 'SUCCESS')`,
       [escrowId.toString(), networkId, signature],
     );
-    await client.query(
+    const { rowCount } = await client.query(
       `UPDATE escrows
           SET state = 'AUTO_CANCELLED', current_balance = 0,
               completed_at = NOW(), updated_at = NOW()
         WHERE id = $1 AND state IN ('CREATED', 'FUNDED')`,
       [candidate.dbId],
     );
+    if (!rowCount) {
+      console.warn(
+        `[EscrowMonitor] Escrow row ${candidate.dbId} (on-chain ${escrowId}) was no longer open when recording ${signature}`,
+      );
+    }
+    await cancelTradeLeg(client, networkId, candidate);
     await client.query('COMMIT');
   } catch (error) {
-    await client.query('ROLLBACK');
+    try {
+      await client.query('ROLLBACK');
+    } catch (rollbackError) {
+      broken = true;
+      console.error('[EscrowMonitor] ROLLBACK failed:', rollbackError);
+    }
     throw error;
   } finally {
-    client.release();
+    client.release(broken);
   }
 }
-
-const U64_MAX = 2n ** 64n - 1n;
 
 /** Strict u64 parse: digits only, 0 < v <= u64 max. These ids come from API request bodies. */
 function parseU64(s: string): bigint | null {
@@ -341,53 +481,6 @@ function resolvePda(
     return { error: `escrow_pda ${c.escrowPda} does not match derived ${pda.toBase58()}` };
   }
   return { escrowId, tradeId, pda };
-}
-
-/** True only when the cluster reports the signature confirmed (or finalized) without error. */
-async function signatureLanded(connection: Connection, signature: string): Promise<boolean> {
-  try {
-    const { value } = await connection.getSignatureStatuses([signature], {
-      searchTransactionHistory: true,
-    });
-    const status = value[0];
-    return (
-      status !== null &&
-      status.err === null &&
-      (status.confirmationStatus === 'confirmed' || status.confirmationStatus === 'finalized')
-    );
-  } catch (error) {
-    console.error(`[EscrowMonitor] Could not read status of ${signature}:`, error);
-    return false;
-  }
-}
-
-interface LastAttempt {
-  /** A FAILED attempt inside the last hour: wait before trying again. */
-  recentFailure: boolean;
-  signature: string | null;
-  status: string;
-}
-
-/**
- * Latest attempt per escrow on this network, keyed by on-chain escrow id. Drives
- * the hourly retry backoff and the reconcile of attempts whose outcome this
- * service never recorded (crash after send, DB error after confirm).
- */
-async function getLastAttempts(networkId: number): Promise<Map<string, LastAttempt>> {
-  const { rows } = await pool.query(
-    `SELECT DISTINCT ON (escrow_id) escrow_id, status, transaction_hash,
-            (status = 'FAILED' AND created_at > NOW() - INTERVAL '1 hour') AS recent_failure
-       FROM contract_auto_cancellations
-      WHERE network_id = $1
-      ORDER BY escrow_id, id DESC`,
-    [networkId],
-  );
-  return new Map(
-    rows.map((r) => [
-      String(r.escrow_id),
-      { status: r.status, signature: r.transaction_hash, recentFailure: r.recent_failure },
-    ]),
-  );
 }
 
 async function cancelOne(
@@ -432,32 +525,73 @@ async function cancelOne(
   } catch (error) {
     // A send or confirm error does not prove the transaction did not land
     // (confirm timeout, RPC blip). Ask the cluster before calling it FAILED.
-    if (await signatureLanded(connection, signature)) {
-      console.warn(
-        `[EscrowMonitor] Solana auto-cancel for escrow ${escrow.escrowId} errored but landed (${signature})`,
-      );
-    } else {
-      const message = error instanceof Error ? error.message : String(error);
+    const [status] = await landedStatus(connection, [signature]);
+    if (status !== 'landed') {
+      const original = error instanceof Error ? error.message : String(error);
+      const message =
+        status === 'unknown' ? `outcome unknown (status check failed): ${original}` : original;
       console.error(
         `[EscrowMonitor] Solana auto-cancel failed for escrow ${escrow.escrowId} (${signature}): ${message}`,
       );
       await insertAttempt(networkId, escrow.escrowId, 'FAILED', signature, message);
       return false;
     }
+    console.warn(
+      `[EscrowMonitor] Solana auto-cancel for escrow ${escrow.escrowId} errored but landed (${signature})`,
+    );
   }
 
-  await recordSuccess(networkId, candidate, escrow.escrowId, signature);
+  try {
+    await recordSuccess(networkId, candidate, escrow.escrowId, signature);
+  } catch (error) {
+    console.error(
+      `[EscrowMonitor] Solana auto-cancel LANDED for escrow ${escrow.escrowId} (${signature}) but the DB record failed; the next run reconciles it:`,
+      error,
+    );
+    throw error;
+  }
   console.log(
     `[EscrowMonitor] Auto-cancelled Solana escrow ${escrow.escrowId} (${state}) on network ${networkId}: ${signature}`,
   );
   return true;
 }
 
+/** The account is gone. If one of our own unsettled signatures landed, record it. */
+async function reconcileClosed(
+  cfg: SolanaAutoCancelConfig,
+  c: SolanaAutoCancelCandidate,
+  escrowId: bigint,
+  history: AttemptHistory | undefined,
+  summary: SolanaAutoCancelSummary,
+): Promise<void> {
+  const signatures = history?.unsettledSignatures ?? [];
+  if (signatures.length === 0) {
+    return;
+  }
+  const statuses = await landedStatus(cfg.connection, signatures);
+  const landed = signatures.find((_, i) => statuses[i] === 'landed');
+  if (!landed) {
+    return;
+  }
+  try {
+    await recordSuccess(cfg.networkId, c, escrowId, landed);
+    summary.reconciled++;
+    console.log(
+      `[EscrowMonitor] Reconciled landed Solana auto-cancel for escrow ${escrowId}: ${landed}`,
+    );
+  } catch (error) {
+    console.error(
+      `[EscrowMonitor] Could not record landed auto-cancel ${landed} for escrow ${escrowId}:`,
+      error,
+    );
+  }
+}
+
 async function processBatch(
   cfg: SolanaAutoCancelConfig,
   coder: BorshCoder,
   batch: SolanaAutoCancelCandidate[],
-  lastAttempts: Map<string, LastAttempt>,
+  history: Map<string, AttemptHistory>,
   summary: SolanaAutoCancelSummary,
 ): Promise<void> {
   const resolved: {
@@ -469,6 +603,7 @@ async function processBatch(
   for (const c of batch) {
     const r = resolvePda(cfg.programId, c);
     if ('error' in r) {
+      summary.anomalies++;
       console.error(`[EscrowMonitor] Skipping Solana escrow row ${c.dbId}: ${r.error}`);
       continue;
     }
@@ -482,41 +617,30 @@ async function processBatch(
     resolved.map((r) => r.pda),
     'confirmed',
   );
+  // Read after the accounts, so it is a floor on the time of that read.
+  const clusterSec = await finalizedClusterTime(cfg.connection);
+  if (clusterSec === null) {
+    throw new Error('finalized cluster block time unavailable');
+  }
   const nowSec = Math.floor((cfg.now ? cfg.now() : Date.now()) / 1000);
   const delaySec = cfg.delayHours * 3600;
 
+  const missingBefore = summary.missing;
   for (let i = 0; i < resolved.length; i++) {
     const { c, escrowId, pda, tradeId } = resolved[i];
     const info = infos[i];
-    const last = lastAttempts.get(escrowId.toString());
-    // Missing account: already cancelled, released or resolved on-chain. If our
-    // own last attempt never got a SUCCESS row but its signature landed, the
-    // closure was ours: record it now.
+    const past = history.get(escrowId.toString());
+    // Missing account: already cancelled, released or resolved on-chain.
     if (!info) {
-      if (
-        last?.signature &&
-        last.status !== 'SUCCESS' &&
-        (await signatureLanded(cfg.connection, last.signature))
-      ) {
-        try {
-          await recordSuccess(cfg.networkId, c, escrowId, last.signature);
-          summary.reconciled++;
-          console.log(
-            `[EscrowMonitor] Reconciled landed Solana auto-cancel for escrow ${escrowId}: ${last.signature}`,
-          );
-        } catch (error) {
-          console.error(
-            `[EscrowMonitor] Could not record landed auto-cancel ${last.signature} for escrow ${escrowId}:`,
-            error,
-          );
-        }
-      }
+      summary.missing++;
+      await reconcileClosed(cfg, c, escrowId, past, summary);
       continue;
     }
-    if (last?.recentFailure) {
+    if (past?.inFlight || past?.recentFailure) {
       continue;
     }
     if (!info.owner.equals(cfg.programId)) {
+      summary.anomalies++;
       console.error(`[EscrowMonitor] Solana escrow ${pda.toBase58()} is not owned by the program`);
       continue;
     }
@@ -525,24 +649,39 @@ async function processBatch(
     try {
       escrow = decodeEscrowAccount(coder, info.data);
     } catch (error) {
+      summary.anomalies++;
       console.error(`[EscrowMonitor] Could not decode Solana escrow ${pda.toBase58()}:`, error);
       continue;
     }
     if (escrow.escrowId !== escrowId || escrow.tradeId !== tradeId) {
+      summary.anomalies++;
       console.error(
         `[EscrowMonitor] Solana escrow ${pda.toBase58()} ids do not match DB row ${c.dbId}`,
       );
       continue;
     }
     if (escrow.seller.toBase58() !== c.sellerAddress) {
+      summary.anomalies++;
       console.error(
         `[EscrowMonitor] Solana escrow ${escrowId} seller ${escrow.seller.toBase58()} does not match DB seller ${c.sellerAddress}; not cancelling`,
       );
       continue;
     }
 
-    const decision = decideAutoCancel(escrow, cfg.arbitrator.publicKey, nowSec, delaySec);
+    const decision = decideAutoCancel(
+      escrow,
+      cfg.arbitrator.publicKey,
+      nowSec,
+      delaySec,
+      clusterSec,
+    );
     if (!decision.eligible) {
+      if (decision.anomalous) {
+        summary.anomalies++;
+        console.error(
+          `[EscrowMonitor] Solana escrow ${escrowId} (${pda.toBase58()}) cannot be auto-cancelled: ${decision.reason}`,
+        );
+      }
       continue;
     }
 
@@ -554,11 +693,17 @@ async function processBatch(
       }
     } catch (error) {
       // Pre-send failure (blockhash fetch, PENDING insert) or post-confirm DB
-      // failure. The next run re-reads the chain; a landed signature left as
-      // PENDING is reconciled by the missing-account branch above.
+      // failure. The next run re-reads the chain; a landed signature left
+      // unsettled is reconciled by reconcileClosed.
       summary.failed++;
       console.error(`[EscrowMonitor] Solana auto-cancel error for escrow ${escrowId}:`, error);
     }
+  }
+
+  if (summary.missing - missingBefore === resolved.length) {
+    console.error(
+      `[EscrowMonitor] Every escrow account in a batch of ${resolved.length} is missing on network ${cfg.networkId}; check networks.rpc_url and program_id ${cfg.programId.toBase58()}`,
+    );
   }
 }
 
@@ -571,14 +716,22 @@ export async function runSolanaAutoCancel(
   cfg: SolanaAutoCancelConfig,
 ): Promise<SolanaAutoCancelSummary> {
   const summary: SolanaAutoCancelSummary = {
-    candidates: 0,
+    anomalies: 0,
+    batchErrors: 0,
     cancelled: 0,
+    candidates: 0,
     failed: 0,
+    missing: 0,
     reconciled: 0,
     skippedLocked: false,
   };
   const lockClient = await pool.connect();
-  let unlockError: unknown;
+  // A checked-out client has no pool error listener; without one, a dropped
+  // session would crash the process mid-run.
+  const onError = (error: Error) =>
+    console.error(`[EscrowMonitor] Lock session error on network ${cfg.networkId}:`, error);
+  lockClient.on('error', onError);
+  let lockSessionBad = false;
   try {
     const { rows } = await lockClient.query('SELECT pg_try_advisory_lock($1, $2) AS locked', [
       AUTO_CANCEL_LOCK_NAMESPACE,
@@ -594,28 +747,44 @@ export async function runSolanaAutoCancel(
     try {
       const candidates = await getCandidates(cfg.networkId);
       summary.candidates = candidates.length;
-      const lastAttempts = await getLastAttempts(cfg.networkId);
+      const history = await getAttemptHistory(cfg.networkId);
       const coder = coderFor(cfg.programId);
       const size = Math.max(1, Math.min(cfg.batchSize, MAX_ACCOUNTS_PER_RPC));
       for (let i = 0; i < candidates.length; i += size) {
-        await processBatch(cfg, coder, candidates.slice(i, i + size), lastAttempts, summary);
+        try {
+          await processBatch(cfg, coder, candidates.slice(i, i + size), history, summary);
+        } catch (error) {
+          summary.batchErrors++;
+          console.error(
+            `[EscrowMonitor] Solana auto-cancel batch ${i}-${i + size - 1} failed on network ${cfg.networkId}:`,
+            error,
+          );
+        }
       }
     } finally {
       try {
-        await lockClient.query('SELECT pg_advisory_unlock($1, $2)', [
-          AUTO_CANCEL_LOCK_NAMESPACE,
-          cfg.networkId,
-        ]);
+        const { rows: unlocked } = await lockClient.query(
+          'SELECT pg_advisory_unlock($1, $2) AS unlocked',
+          [AUTO_CANCEL_LOCK_NAMESPACE, cfg.networkId],
+        );
+        if (!unlocked[0].unlocked) {
+          lockSessionBad = true;
+          console.error(
+            `[EscrowMonitor] Advisory lock for network ${cfg.networkId} was not held at unlock`,
+          );
+        }
       } catch (error) {
-        unlockError = error;
+        lockSessionBad = true;
+        console.error(
+          `[EscrowMonitor] Advisory unlock failed for network ${cfg.networkId}:`,
+          error,
+        );
       }
     }
   } finally {
+    lockClient.off('error', onError);
     // A session that may still hold the lock must not go back to the pool.
-    lockClient.release(unlockError instanceof Error ? unlockError : undefined);
-  }
-  if (unlockError) {
-    throw unlockError;
+    lockClient.release(lockSessionBad);
   }
   return summary;
 }

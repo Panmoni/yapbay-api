@@ -1,10 +1,11 @@
-import type { Keypair } from '@solana/web3.js';
+import { type Keypair, PublicKey } from '@solana/web3.js';
 import * as dotenv from 'dotenv';
 import { ethers } from 'ethers';
 import { CeloService } from '../celo';
 import pool, { recordBalanceValidation, syncEscrowBalance } from '../db';
 import type { YapBayEscrow } from '../types/YapBayEscrow';
 import { NetworkService } from './networkService';
+import { runSolanaAutoCancel } from './solanaAutoCancel';
 import { SolanaService } from './solanaService';
 
 dotenv.config();
@@ -84,8 +85,6 @@ export class EscrowMonitoringService {
         console.log(`✅ Created Solana escrow monitoring service for ${network.name}`);
         console.log(`🔑 Arbitrator keypair: ${service.arbitratorKeypair.publicKey.toBase58()}`);
 
-        // TODO: Implement Solana-specific escrow monitoring
-        console.warn(`⚠️  Solana escrow monitoring implementation pending for ${network.name}`);
         return service;
       } catch (error) {
         throw new Error(
@@ -150,20 +149,31 @@ export class EscrowMonitoringService {
   }
 
   /**
-   * Monitor Solana escrows (placeholder implementation)
+   * Monitor Solana escrows: cancel and refund expired ones via the program's
+   * `auto_cancel` instruction (see ./solanaAutoCancel).
    */
   private async monitorSolanaEscrows(): Promise<void> {
-    console.log('[EscrowMonitor] Solana escrow monitoring not yet implemented');
-    console.log(
-      `[EscrowMonitor] Arbitrator keypair available: ${this.arbitratorKeypair?.publicKey.toBase58()}`,
-    );
+    if (!this.arbitratorKeypair) {
+      throw new Error('Solana arbitrator keypair not initialized');
+    }
+    const network = await NetworkService.getNetworkById(this.networkId);
+    if (!(network?.programId && network.usdcMint)) {
+      throw new Error(`Solana network ${this.networkId} has no program_id or usdc_mint configured`);
+    }
 
-    // TODO: Implement Solana escrow monitoring
-    // This will require:
-    // 1. Querying Solana program for active escrows
-    // 2. Checking expiration conditions
-    // 3. Executing auto-cancellation transactions
-    // 4. Updating database records
+    const summary = await runSolanaAutoCancel({
+      networkId: this.networkId,
+      connection: await SolanaService.getConnectionForNetwork(this.networkId),
+      arbitrator: this.arbitratorKeypair,
+      programId: new PublicKey(network.programId),
+      usdcMint: new PublicKey(network.usdcMint),
+      delayHours: Number.parseInt(process.env.AUTO_CANCEL_DELAY_HOURS || '1', 10),
+      batchSize: Number.parseInt(process.env.ESCROW_MONITOR_BATCH_SIZE || '50', 10),
+    });
+
+    console.log(
+      `[EscrowMonitor] Solana network ${this.networkId}: ${summary.candidates} open escrows checked, ${summary.cancelled} cancelled, ${summary.failed} failed`,
+    );
   }
 
   /**
@@ -436,11 +446,12 @@ export class EscrowMonitoringService {
         await client.query(
           `
           INSERT INTO contract_auto_cancellations 
-          (escrow_id, transaction_hash, gas_used, gas_price, status, error_message)
-          VALUES ($1, $2, $3, $4, $5, $6)
+          (escrow_id, network_id, transaction_hash, gas_used, gas_price, status, error_message)
+          VALUES ($1, $2, $3, $4, $5, $6, $7)
         `,
           [
             result.escrowId,
+            this.networkId,
             result.transactionHash || null,
             result.gasUsed || null,
             result.gasPrice || null,

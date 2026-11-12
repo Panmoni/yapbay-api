@@ -1,3 +1,6 @@
+// Must stay the first import: refuses to run against a non-test database
+// before src/db or any service is loaded.
+import './lib/requireTestDb';
 import * as dotenv from 'dotenv';
 import { query } from '../src/db';
 import { BlockchainServiceFactory } from '../src/services/blockchainService';

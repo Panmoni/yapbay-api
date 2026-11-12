@@ -1,3 +1,6 @@
+// Must stay the first import: refuses to run against a non-test database
+// before src/db or any service is loaded.
+import './lib/requireTestDb';
 import pool from '../src/db';
 import { expireDeadlines } from '../src/services/deadlineService';
 import { NetworkService } from '../src/services/networkService';

@@ -14,6 +14,23 @@ dotenv.config();
 const USE_TESTNET = process.env.NODE_ENV === 'development' || process.env.USE_TESTNET === 'true';
 const _NETWORK_NAME = USE_TESTNET ? 'Alfajores Testnet' : 'Celo Mainnet';
 
+/**
+ * Integer env var with a floor. A missing, non-numeric or below-floor value
+ * falls back to the default: a NaN delay or batch size would otherwise turn
+ * every eligibility check false and silently stop all auto-cancels.
+ */
+function envInt(name: string, fallback: number, min: number): number {
+  const raw = process.env[name];
+  const n = raw === undefined ? Number.NaN : Number(raw);
+  if (Number.isInteger(n) && n >= min) {
+    return n;
+  }
+  if (raw !== undefined) {
+    console.warn(`[EscrowMonitor] Invalid ${name}=${raw}; using ${fallback}`);
+  }
+  return fallback;
+}
+
 interface EscrowDetails {
   amount: string;
   depositDeadline: number;
@@ -139,8 +156,8 @@ export class EscrowMonitoringService {
     console.log(`[EscrowMonitor] Checking ${activeEscrows.length} active escrows`);
 
     // Check eligibility and cancel in batches
-    const batchSize = Number.parseInt(process.env.ESCROW_MONITOR_BATCH_SIZE || '50', 10);
-    const delayHours = Number.parseInt(process.env.AUTO_CANCEL_DELAY_HOURS || '1', 10);
+    const batchSize = envInt('ESCROW_MONITOR_BATCH_SIZE', 50, 1);
+    const delayHours = envInt('AUTO_CANCEL_DELAY_HOURS', 1, 0);
 
     for (let i = 0; i < activeEscrows.length; i += batchSize) {
       const batch = activeEscrows.slice(i, i + batchSize);
@@ -167,8 +184,8 @@ export class EscrowMonitoringService {
       arbitrator: this.arbitratorKeypair,
       programId: new PublicKey(network.programId),
       usdcMint: new PublicKey(network.usdcMint),
-      delayHours: Number.parseInt(process.env.AUTO_CANCEL_DELAY_HOURS || '1', 10),
-      batchSize: Number.parseInt(process.env.ESCROW_MONITOR_BATCH_SIZE || '50', 10),
+      delayHours: envInt('AUTO_CANCEL_DELAY_HOURS', 1, 0),
+      batchSize: envInt('ESCROW_MONITOR_BATCH_SIZE', 50, 1),
     });
 
     console.log(

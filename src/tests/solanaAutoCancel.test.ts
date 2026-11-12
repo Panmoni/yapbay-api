@@ -1,4 +1,4 @@
-import { BN, BorshCoder, type Idl } from '@coral-xyz/anchor';
+import { BN, BorshCoder, type Idl, utils } from '@coral-xyz/anchor';
 import {
   type AccountInfo,
   type Connection,
@@ -10,7 +10,7 @@ import { expect } from 'chai';
 import idlJson from '../contracts/solana/idl.json';
 import pool from '../db';
 import {
-  buildAutoCancelInstructions,
+  buildAutoCancelInstruction,
   decideAutoCancel,
   decodeEscrowAccount,
   deriveAssociatedTokenAddress,
@@ -75,13 +75,14 @@ describe('Solana auto-cancel: eligibility', () => {
   const now = 2_000_000;
 
   it('cancels a Created escrow once the deposit deadline plus delay has passed', () => {
-    const e = escrowFixture({ arbitrator: arb, depositDeadline: now - HOUR });
+    const e = escrowFixture({ arbitrator: arb, depositDeadline: now - HOUR - 1 });
     expect(decideAutoCancel(e, arb, now, HOUR)).to.deep.equal({ eligible: true, state: 'Created' });
   });
 
-  it('waits while the delay buffer has not elapsed', () => {
-    const e = escrowFixture({ arbitrator: arb, depositDeadline: now - HOUR + 1 });
+  it('waits until strictly past deadline plus delay, like the program', () => {
+    const e = escrowFixture({ arbitrator: arb, depositDeadline: now - HOUR });
     expect(decideAutoCancel(e, arb, now, HOUR).eligible).to.equal(false);
+    expect(decideAutoCancel({ ...e, depositDeadline: now }, arb, now, 0).eligible).to.equal(false);
   });
 
   it('cancels a Funded escrow past the fiat deadline plus delay when fiat is unpaid', () => {
@@ -116,7 +117,7 @@ describe('Solana auto-cancel: instruction building', () => {
   it('passes no vault or seller token account for a Created escrow', () => {
     const e = escrowFixture({ arbitrator: arb });
     const pda = deriveEscrowPda(programId, e.escrowId, e.tradeId);
-    const ixs = buildAutoCancelInstructions({
+    const ix = buildAutoCancelInstruction({
       arbitrator: arb,
       coder,
       escrow: e,
@@ -125,8 +126,7 @@ describe('Solana auto-cancel: instruction building', () => {
       state: 'Created',
       usdcMint,
     });
-    expect(ixs).to.have.length(1);
-    const keys = ixs[0].keys.map((k) => k.pubkey.toBase58());
+    const keys = ix.keys.map((k) => k.pubkey.toBase58());
     expect(keys).to.deep.equal([
       arb.toBase58(),
       e.seller.toBase58(),
@@ -135,13 +135,13 @@ describe('Solana auto-cancel: instruction building', () => {
       programId.toBase58(),
       'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
     ]);
-    expect([...ixs[0].data]).to.deep.equal([83, 161, 99, 154, 167, 3, 133, 159]);
+    expect([...ix.data]).to.deep.equal([83, 161, 99, 154, 167, 3, 133, 159]);
   });
 
   it("refunds a Funded escrow to the on-chain seller's USDC token account", () => {
     const e = escrowFixture({ arbitrator: arb, state: 'Funded' });
     const pda = deriveEscrowPda(programId, e.escrowId, e.tradeId);
-    const ixs = buildAutoCancelInstructions({
+    const ix = buildAutoCancelInstruction({
       arbitrator: arb,
       coder,
       escrow: e,
@@ -150,11 +150,8 @@ describe('Solana auto-cancel: instruction building', () => {
       state: 'Funded',
       usdcMint,
     });
-    expect(ixs).to.have.length(2);
     const sellerAta = deriveAssociatedTokenAddress(e.seller, usdcMint);
-    expect(ixs[0].keys[1].pubkey.equals(sellerAta)).to.equal(true);
-    expect(ixs[0].keys[2].pubkey.equals(e.seller)).to.equal(true);
-    const cancel = ixs[1].keys;
+    const cancel = ix.keys;
     expect(cancel[1].pubkey.equals(e.seller)).to.equal(true);
     expect(cancel[3].pubkey.equals(deriveEscrowTokenPda(programId, pda))).to.equal(true);
     expect(cancel[4].pubkey.equals(sellerAta)).to.equal(true);
@@ -181,6 +178,22 @@ describe('Solana auto-cancel: instruction building', () => {
 class StubConnection {
   accounts = new Map<string, AccountInfo<Buffer>>();
   sent: Transaction[] = [];
+  landed = new Set<string>();
+  statusRpcDown = false;
+
+  async getSignatureStatuses(sigs: string[]) {
+    if (this.statusRpcDown) {
+      throw new Error('status RPC unavailable');
+    }
+    return {
+      context: { slot: 1 },
+      value: sigs.map((s) =>
+        this.landed.has(s)
+          ? { slot: 1, confirmations: null, err: null, confirmationStatus: 'confirmed' }
+          : null,
+      ),
+    };
+  }
 
   async getMultipleAccountsInfo(keys: PublicKey[]): Promise<(AccountInfo<Buffer> | null)[]> {
     return keys.map((k) => this.accounts.get(k.toBase58()) ?? null);
@@ -195,7 +208,9 @@ class StubConnection {
     this.sent.push(tx);
     const cancelIx = tx.instructions.at(-1)!;
     this.accounts.delete(cancelIx.keys[2].pubkey.toBase58());
-    return 'sig';
+    const sig = utils.bytes.bs58.encode(tx.signature!);
+    this.landed.add(sig);
+    return sig;
   }
 
   async confirmTransaction() {
@@ -378,6 +393,65 @@ describe('Solana auto-cancel: monitor run against the DB', () => {
     expect(rows[1].error_message).to.contain('preflight rejected');
     const { rows: esc } = await pool.query('SELECT state FROM escrows WHERE id = $1', [dbId]);
     expect(esc[0].state).to.equal('CREATED');
+
+    // Hourly backoff: the next tick does not retry it.
+    const again = await run(conn);
+    expect(again).to.include({ cancelled: 0, failed: 0 });
+  });
+
+  it('records SUCCESS when confirmation errors but the transaction landed', async () => {
+    const conn = new StubConnection();
+    const { dbId, escrow } = await seedEscrow(conn, { depositDeadline: nowSec - 5 * HOUR });
+    conn.confirmTransaction = async () => {
+      throw new Error('block height exceeded');
+    };
+    const summary = await run(conn);
+    expect(summary).to.include({ cancelled: 1, failed: 0 });
+    const { rows } = await pool.query(
+      'SELECT status FROM contract_auto_cancellations WHERE escrow_id = $1 ORDER BY id',
+      [escrow.escrowId.toString()],
+    );
+    expect(rows.map((r) => r.status)).to.deep.equal(['PENDING', 'SUCCESS']);
+    const { rows: esc } = await pool.query('SELECT state FROM escrows WHERE id = $1', [dbId]);
+    expect(esc[0].state).to.equal('AUTO_CANCELLED');
+  });
+
+  it('reconciles a landed cancel that a previous run could not confirm', async () => {
+    const conn = new StubConnection();
+    const { dbId, escrow } = await seedEscrow(conn, { depositDeadline: nowSec - 5 * HOUR });
+    conn.confirmTransaction = async () => {
+      throw new Error('block height exceeded');
+    };
+    conn.statusRpcDown = true;
+    const first = await run(conn);
+    expect(first).to.include({ cancelled: 0, failed: 1 });
+
+    conn.statusRpcDown = false;
+    const second = await run(conn);
+    expect(second).to.include({ cancelled: 0, reconciled: 1 });
+    expect(conn.sent).to.have.length(1);
+    const { rows } = await pool.query(
+      'SELECT status FROM contract_auto_cancellations WHERE escrow_id = $1 ORDER BY id',
+      [escrow.escrowId.toString()],
+    );
+    expect(rows.map((r) => r.status)).to.deep.equal(['PENDING', 'FAILED', 'SUCCESS']);
+    const { rows: esc } = await pool.query('SELECT state FROM escrows WHERE id = $1', [dbId]);
+    expect(esc[0].state).to.equal('AUTO_CANCELLED');
+  });
+
+  it('skips a row with an out-of-range on-chain id without aborting the run', async () => {
+    const conn = new StubConnection();
+    const bad = await seedEscrow(conn, { depositDeadline: nowSec - 5 * HOUR });
+    await pool.query(
+      `UPDATE escrows SET escrow_onchain_id = '18446744073709551616', escrow_pda = NULL
+        WHERE id = $1`,
+      [bad.dbId],
+    );
+    const good = await seedEscrow(conn, { depositDeadline: nowSec - 5 * HOUR });
+    const summary = await run(conn);
+    expect(summary).to.include({ cancelled: 1 });
+    expect(conn.sent).to.have.length(1);
+    expect(conn.sent[0].instructions[0].keys[2].pubkey.equals(good.pda)).to.equal(true);
   });
 
   it('skips the run while another holds the network lock', async () => {

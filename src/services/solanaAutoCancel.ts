@@ -4,7 +4,6 @@ import {
   type Connection,
   type Keypair,
   PublicKey,
-  SystemProgram,
   Transaction,
   TransactionInstruction,
 } from '@solana/web3.js';
@@ -21,9 +20,15 @@ import pool from '../db';
  * sends nothing.
  *
  * The program does NOT check the `seller` or `seller_token_account` accounts it
- * is given (see `AutoCancel` in src/contracts/solana/lib.rs). The refund goes
- * wherever this code points it, so both are derived from the on-chain
- * `escrow.seller`, never from the DB.
+ * is given: `seller` is an unchecked AccountInfo and `seller_token_account` is
+ * only `mut` (`struct AutoCancel`, src/contracts/solana/lib.rs:1853-1880). The
+ * refund goes wherever this code points it, so both are derived from the
+ * on-chain `escrow.seller`, never from the DB.
+ *
+ * Once eligible, an escrow's state is frozen: funding needs now <= deposit
+ * deadline (lib.rs:248), marking fiat paid needs now <= fiat deadline
+ * (lib.rs:324), and a dispute needs fiat paid (lib.rs:661-664). So the account
+ * read before signing cannot turn Disputed underneath the send.
  */
 
 export const TOKEN_PROGRAM_ID = new PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA');
@@ -86,6 +91,8 @@ export interface SolanaAutoCancelSummary {
   cancelled: number;
   candidates: number;
   failed: number;
+  /** Earlier landed cancels whose SUCCESS was recorded on this run. */
+  reconciled: number;
   skippedLocked: boolean;
 }
 
@@ -118,10 +125,15 @@ export function decodeEscrowAccount(coder: BorshCoder, data: Buffer): OnchainEsc
 }
 
 /**
- * Mirror of the program's `auto_cancel` preconditions, plus the off-chain
- * delay buffer. Only Created and Funded escrows are ever eligible: the program
- * itself would accept a Disputed escrow and close it without moving the vault
- * funds, so that case must never reach the chain.
+ * The program's `auto_cancel` preconditions (lib.rs:1333-1360: arbitrator,
+ * Created past deposit deadline, Funded past fiat deadline with fiat unpaid),
+ * plus the off-chain delay buffer, plus two stricter rules of our own:
+ * - Only Created and Funded are eligible. The program rejects only terminal
+ *   states (lib.rs:1341-1347), so it would accept a Disputed escrow and close
+ *   it without moving the vault funds (the refund runs only for Funded,
+ *   lib.rs:1363).
+ * - A zero deadline is never eligible.
+ * The comparison is strict, like the program's `current_time > deadline`.
  */
 export function decideAutoCancel(
   escrow: OnchainEscrow,
@@ -136,7 +148,7 @@ export function decideAutoCancel(
     if (escrow.depositDeadline <= 0) {
       return { eligible: false, reason: 'no deposit deadline' };
     }
-    return nowSec - escrow.depositDeadline >= delaySec
+    return nowSec - escrow.depositDeadline > delaySec
       ? { eligible: true, state: 'Created' }
       : { eligible: false, reason: 'deposit deadline plus delay not reached' };
   }
@@ -147,7 +159,7 @@ export function decideAutoCancel(
     if (escrow.fiatDeadline <= 0) {
       return { eligible: false, reason: 'no fiat deadline' };
     }
-    return nowSec - escrow.fiatDeadline >= delaySec
+    return nowSec - escrow.fiatDeadline > delaySec
       ? { eligible: true, state: 'Funded' }
       : { eligible: false, reason: 'fiat deadline plus delay not reached' };
   }
@@ -183,35 +195,16 @@ export function deriveAssociatedTokenAddress(owner: PublicKey, mint: PublicKey):
   )[0];
 }
 
-/** Associated Token Account program `CreateIdempotent` (instruction index 1). */
-function createAtaIdempotentIx(
-  payer: PublicKey,
-  ata: PublicKey,
-  owner: PublicKey,
-  mint: PublicKey,
-): TransactionInstruction {
-  return new TransactionInstruction({
-    programId: ASSOCIATED_TOKEN_PROGRAM_ID,
-    keys: [
-      { pubkey: payer, isSigner: true, isWritable: true },
-      { pubkey: ata, isSigner: false, isWritable: true },
-      { pubkey: owner, isSigner: false, isWritable: false },
-      { pubkey: mint, isSigner: false, isWritable: false },
-      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
-      { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
-    ],
-    data: Buffer.from([1]),
-  });
-}
-
 /**
- * Build the instructions for one auto-cancel. A Funded escrow refunds
- * amount + fee to the seller's USDC associated token account, created first
- * (idempotently) so a seller who closed it still gets the refund. A Created
+ * Build the `auto_cancel` instruction. A Funded escrow refunds amount + fee to
+ * the seller's USDC associated token account. This code does not create that
+ * account: if the seller closed it, preflight rejects the send (no fee) and the
+ * hourly retry succeeds once it exists again. Creating it here would let a
+ * seller make the arbitrator pay rent the seller then reclaims. A Created
  * escrow has no vault; Anchor reads an optional account passed as the program
  * id as "None".
  */
-export function buildAutoCancelInstructions(params: {
+export function buildAutoCancelInstruction(params: {
   arbitrator: PublicKey;
   coder: BorshCoder;
   escrow: OnchainEscrow;
@@ -219,39 +212,33 @@ export function buildAutoCancelInstructions(params: {
   programId: PublicKey;
   state: 'Created' | 'Funded';
   usdcMint: PublicKey;
-}): TransactionInstruction[] {
+}): TransactionInstruction {
   const { arbitrator, coder, escrow, escrowPda, programId, state, usdcMint } = params;
   const none = { pubkey: programId, isSigner: false, isWritable: false };
-  const instructions: TransactionInstruction[] = [];
+  const funded = state === 'Funded';
+  const vault = funded
+    ? { pubkey: deriveEscrowTokenPda(programId, escrowPda), isSigner: false, isWritable: true }
+    : none;
+  const sellerToken = funded
+    ? {
+        pubkey: deriveAssociatedTokenAddress(escrow.seller, usdcMint),
+        isSigner: false,
+        isWritable: true,
+      }
+    : none;
 
-  let vault = none;
-  let sellerToken = none;
-  if (state === 'Funded') {
-    const sellerAta = deriveAssociatedTokenAddress(escrow.seller, usdcMint);
-    instructions.push(createAtaIdempotentIx(arbitrator, sellerAta, escrow.seller, usdcMint));
-    vault = {
-      pubkey: deriveEscrowTokenPda(programId, escrowPda),
-      isSigner: false,
-      isWritable: true,
-    };
-    sellerToken = { pubkey: sellerAta, isSigner: false, isWritable: true };
-  }
-
-  instructions.push(
-    new TransactionInstruction({
-      programId,
-      keys: [
-        { pubkey: arbitrator, isSigner: true, isWritable: true },
-        { pubkey: escrow.seller, isSigner: false, isWritable: true },
-        { pubkey: escrowPda, isSigner: false, isWritable: true },
-        vault,
-        sellerToken,
-        { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
-      ],
-      data: coder.instruction.encode('auto_cancel', {}),
-    }),
-  );
-  return instructions;
+  return new TransactionInstruction({
+    programId,
+    keys: [
+      { pubkey: arbitrator, isSigner: true, isWritable: true },
+      { pubkey: escrow.seller, isSigner: false, isWritable: true },
+      { pubkey: escrowPda, isSigner: false, isWritable: true },
+      vault,
+      sellerToken,
+      { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+    ],
+    data: coder.instruction.encode('auto_cancel', {}),
+  });
 }
 
 /**
@@ -328,24 +315,79 @@ async function recordSuccess(
   }
 }
 
+const U64_MAX = 2n ** 64n - 1n;
+
+/** Strict u64 parse: digits only, 0 < v <= u64 max. These ids come from API request bodies. */
+function parseU64(s: string): bigint | null {
+  if (!/^[1-9]\d{0,19}$/.test(s)) {
+    return null;
+  }
+  const v = BigInt(s);
+  return v <= U64_MAX ? v : null;
+}
+
 /** Resolve each candidate's PDA and check it against the DB copy. */
 function resolvePda(
   programId: PublicKey,
   c: SolanaAutoCancelCandidate,
 ): { escrowId: bigint; pda: PublicKey; tradeId: bigint } | { error: string } {
-  let escrowId: bigint;
-  let tradeId: bigint;
-  try {
-    escrowId = BigInt(c.escrowOnchainId);
-    tradeId = BigInt(c.tradeOnchainId);
-  } catch {
-    return { error: 'escrow_onchain_id or trade_onchain_id is not an integer' };
+  const escrowId = parseU64(c.escrowOnchainId);
+  const tradeId = parseU64(c.tradeOnchainId);
+  if (escrowId === null || tradeId === null) {
+    return { error: 'escrow_onchain_id or trade_onchain_id is not a valid u64' };
   }
   const pda = deriveEscrowPda(programId, escrowId, tradeId);
   if (c.escrowPda && c.escrowPda !== pda.toBase58()) {
     return { error: `escrow_pda ${c.escrowPda} does not match derived ${pda.toBase58()}` };
   }
   return { escrowId, tradeId, pda };
+}
+
+/** True only when the cluster reports the signature confirmed (or finalized) without error. */
+async function signatureLanded(connection: Connection, signature: string): Promise<boolean> {
+  try {
+    const { value } = await connection.getSignatureStatuses([signature], {
+      searchTransactionHistory: true,
+    });
+    const status = value[0];
+    return (
+      status !== null &&
+      status.err === null &&
+      (status.confirmationStatus === 'confirmed' || status.confirmationStatus === 'finalized')
+    );
+  } catch (error) {
+    console.error(`[EscrowMonitor] Could not read status of ${signature}:`, error);
+    return false;
+  }
+}
+
+interface LastAttempt {
+  /** A FAILED attempt inside the last hour: wait before trying again. */
+  recentFailure: boolean;
+  signature: string | null;
+  status: string;
+}
+
+/**
+ * Latest attempt per escrow on this network, keyed by on-chain escrow id. Drives
+ * the hourly retry backoff and the reconcile of attempts whose outcome this
+ * service never recorded (crash after send, DB error after confirm).
+ */
+async function getLastAttempts(networkId: number): Promise<Map<string, LastAttempt>> {
+  const { rows } = await pool.query(
+    `SELECT DISTINCT ON (escrow_id) escrow_id, status, transaction_hash,
+            (status = 'FAILED' AND created_at > NOW() - INTERVAL '1 hour') AS recent_failure
+       FROM contract_auto_cancellations
+      WHERE network_id = $1
+      ORDER BY escrow_id, id DESC`,
+    [networkId],
+  );
+  return new Map(
+    rows.map((r) => [
+      String(r.escrow_id),
+      { status: r.status, signature: r.transaction_hash, recentFailure: r.recent_failure },
+    ]),
+  );
 }
 
 async function cancelOne(
@@ -358,7 +400,7 @@ async function cancelOne(
 ): Promise<boolean> {
   const { arbitrator, connection, networkId, programId, usdcMint } = cfg;
   const tx = new Transaction().add(
-    ...buildAutoCancelInstructions({
+    buildAutoCancelInstruction({
       arbitrator: arbitrator.publicKey,
       coder,
       escrow,
@@ -388,12 +430,20 @@ async function cancelOne(
       throw new Error(`transaction failed: ${JSON.stringify(res.value.err)}`);
     }
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    console.error(
-      `[EscrowMonitor] Solana auto-cancel failed for escrow ${escrow.escrowId} (${signature}): ${message}`,
-    );
-    await insertAttempt(networkId, escrow.escrowId, 'FAILED', signature, message);
-    return false;
+    // A send or confirm error does not prove the transaction did not land
+    // (confirm timeout, RPC blip). Ask the cluster before calling it FAILED.
+    if (await signatureLanded(connection, signature)) {
+      console.warn(
+        `[EscrowMonitor] Solana auto-cancel for escrow ${escrow.escrowId} errored but landed (${signature})`,
+      );
+    } else {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(
+        `[EscrowMonitor] Solana auto-cancel failed for escrow ${escrow.escrowId} (${signature}): ${message}`,
+      );
+      await insertAttempt(networkId, escrow.escrowId, 'FAILED', signature, message);
+      return false;
+    }
   }
 
   await recordSuccess(networkId, candidate, escrow.escrowId, signature);
@@ -407,6 +457,7 @@ async function processBatch(
   cfg: SolanaAutoCancelConfig,
   coder: BorshCoder,
   batch: SolanaAutoCancelCandidate[],
+  lastAttempts: Map<string, LastAttempt>,
   summary: SolanaAutoCancelSummary,
 ): Promise<void> {
   const resolved: {
@@ -437,8 +488,32 @@ async function processBatch(
   for (let i = 0; i < resolved.length; i++) {
     const { c, escrowId, pda, tradeId } = resolved[i];
     const info = infos[i];
-    // Missing account: already cancelled, released or resolved on-chain.
+    const last = lastAttempts.get(escrowId.toString());
+    // Missing account: already cancelled, released or resolved on-chain. If our
+    // own last attempt never got a SUCCESS row but its signature landed, the
+    // closure was ours: record it now.
     if (!info) {
+      if (
+        last?.signature &&
+        last.status !== 'SUCCESS' &&
+        (await signatureLanded(cfg.connection, last.signature))
+      ) {
+        try {
+          await recordSuccess(cfg.networkId, c, escrowId, last.signature);
+          summary.reconciled++;
+          console.log(
+            `[EscrowMonitor] Reconciled landed Solana auto-cancel for escrow ${escrowId}: ${last.signature}`,
+          );
+        } catch (error) {
+          console.error(
+            `[EscrowMonitor] Could not record landed auto-cancel ${last.signature} for escrow ${escrowId}:`,
+            error,
+          );
+        }
+      }
+      continue;
+    }
+    if (last?.recentFailure) {
       continue;
     }
     if (!info.owner.equals(cfg.programId)) {
@@ -479,7 +554,8 @@ async function processBatch(
       }
     } catch (error) {
       // Pre-send failure (blockhash fetch, PENDING insert) or post-confirm DB
-      // failure. Nothing is retried blindly: the next run re-reads the chain.
+      // failure. The next run re-reads the chain; a landed signature left as
+      // PENDING is reconciled by the missing-account branch above.
       summary.failed++;
       console.error(`[EscrowMonitor] Solana auto-cancel error for escrow ${escrowId}:`, error);
     }
@@ -498,9 +574,11 @@ export async function runSolanaAutoCancel(
     candidates: 0,
     cancelled: 0,
     failed: 0,
+    reconciled: 0,
     skippedLocked: false,
   };
   const lockClient = await pool.connect();
+  let unlockError: unknown;
   try {
     const { rows } = await lockClient.query('SELECT pg_try_advisory_lock($1, $2) AS locked', [
       AUTO_CANCEL_LOCK_NAMESPACE,
@@ -516,19 +594,28 @@ export async function runSolanaAutoCancel(
     try {
       const candidates = await getCandidates(cfg.networkId);
       summary.candidates = candidates.length;
+      const lastAttempts = await getLastAttempts(cfg.networkId);
       const coder = coderFor(cfg.programId);
       const size = Math.max(1, Math.min(cfg.batchSize, MAX_ACCOUNTS_PER_RPC));
       for (let i = 0; i < candidates.length; i += size) {
-        await processBatch(cfg, coder, candidates.slice(i, i + size), summary);
+        await processBatch(cfg, coder, candidates.slice(i, i + size), lastAttempts, summary);
       }
     } finally {
-      await lockClient.query('SELECT pg_advisory_unlock($1, $2)', [
-        AUTO_CANCEL_LOCK_NAMESPACE,
-        cfg.networkId,
-      ]);
+      try {
+        await lockClient.query('SELECT pg_advisory_unlock($1, $2)', [
+          AUTO_CANCEL_LOCK_NAMESPACE,
+          cfg.networkId,
+        ]);
+      } catch (error) {
+        unlockError = error;
+      }
     }
   } finally {
-    lockClient.release();
+    // A session that may still hold the lock must not go back to the pool.
+    lockClient.release(unlockError instanceof Error ? unlockError : undefined);
+  }
+  if (unlockError) {
+    throw unlockError;
   }
   return summary;
 }

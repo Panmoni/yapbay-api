@@ -13,7 +13,9 @@ The rules live in [src/tests/utils/testDbGuard.ts](./utils/testDbGuard.ts). Moch
 - The DB host (as pg resolves it, including a `?host=` parameter or `PGHOST` fallback) does not appear in the comma-separated `YAPBAY_PROD_DB_HOSTS` blocklist (use this to explicitly list known-prod hosts and refuse them).
 - The database name ends in `_test` (e.g. `yapbay_test`).
 
-To bypass the `_test` suffix requirement during local experimentation, set `YAPBAY_TEST_DB_OVERRIDE=1`. A loud warning is logged. The production and host-blocklist checks cannot be bypassed.
+To bypass the `_test` suffix requirement during local experimentation, set `YAPBAY_TEST_DB_OVERRIDE=1`. A loud warning is logged. The production and host-blocklist checks cannot be bypassed. The standalone scripts (`test:deadline`, `test:escrow-monitoring`) ignore the override: they commit and cancel trades, so they always require a `_test` database.
+
+Note that `.env`, `.env.<NODE_ENV>` and `.env.local` are loaded with override, so a `POSTGRES_URL=... <cmd>` shell prefix loses to them; put the test URL in `.env.local` (or a `.env.test` with `NODE_ENV=test`).
 
 The guard runs for every Mocha entrypoint that loads `.mocharc.json` or `.mocharc.integration.json` (`npm test`, `npm run test:integration`, `npm run test:blockchain`), and for `npm run test:deadline` and `npm run test:escrow-monitoring`. Profiles run with `--no-config` (`test:property`, `test:contract`, Stryker) skip it and must not touch the DB.
 

@@ -5,7 +5,8 @@ import { Client } from 'pg';
  * and the standalone ts-node test scripts under scripts/.
  *
  * Throws unless POSTGRES_URL points at a database whose name ends in `_test`
- * (or the explicit `YAPBAY_TEST_DB_OVERRIDE=1` escape hatch is set). Also
+ * (or the explicit `YAPBAY_TEST_DB_OVERRIDE=1` escape hatch is set and the
+ * caller allows it; standalone scripts pass `allowOverride: false`). Also
  * throws outright if NODE_ENV is "production" or the host is listed in the
  * YAPBAY_PROD_DB_HOSTS blocklist; the override bypasses neither.
  *
@@ -16,7 +17,11 @@ import { Client } from 'pg';
  * Callers must load src/config/env first so this checks the same
  * POSTGRES_URL the pool will use.
  */
-export function assertTestDatabase(): void {
+export function assertTestDatabase({
+  allowOverride = true,
+}: {
+  allowOverride?: boolean;
+} = {}): void {
   const url = process.env.POSTGRES_URL;
   if (!url) {
     throw new Error(
@@ -28,7 +33,7 @@ export function assertTestDatabase(): void {
     throw new Error('[test-guard] NODE_ENV=production. Refusing to run.');
   }
 
-  const override = process.env.YAPBAY_TEST_DB_OVERRIDE === '1';
+  const overrideSet = process.env.YAPBAY_TEST_DB_OVERRIDE === '1';
 
   try {
     new URL(url);
@@ -39,6 +44,7 @@ export function assertTestDatabase(): void {
   const target = new Client({ connectionString: url });
   const host = target.host;
   const dbName = target.database ?? '';
+  const where = `"${dbName}" on ${host}:${target.port}`;
 
   const normaliseHost = (h: string) =>
     h
@@ -54,21 +60,24 @@ export function assertTestDatabase(): void {
 
   if (prodHostBlocklist.includes(normaliseHost(host))) {
     throw new Error(
-      `[test-guard] DB host "${host}" is listed in YAPBAY_PROD_DB_HOSTS. Refusing to run.`,
+      `[test-guard] DB ${where}: host is listed in YAPBAY_PROD_DB_HOSTS. Refusing to run.`,
     );
   }
 
   if (!/_test$/.test(dbName)) {
-    if (override) {
+    if (overrideSet && allowOverride) {
       console.warn(
-        `[test-guard] WARNING: DB name "${dbName}" does not end in _test but YAPBAY_TEST_DB_OVERRIDE=1. Proceeding anyway.`,
+        `[test-guard] WARNING: DB ${where} does not end in _test but YAPBAY_TEST_DB_OVERRIDE=1. Proceeding anyway.`,
       );
     } else {
+      const hint = allowOverride
+        ? 'Set YAPBAY_TEST_DB_OVERRIDE=1 to bypass (discouraged).'
+        : 'YAPBAY_TEST_DB_OVERRIDE is not honoured here.';
       throw new Error(
-        `[test-guard] DB name "${dbName}" does not end in _test. Set YAPBAY_TEST_DB_OVERRIDE=1 to bypass (discouraged).`,
+        `[test-guard] DB ${where} does not end in _test. .env, .env.<NODE_ENV> and .env.local override the shell's POSTGRES_URL. ${hint}`,
       );
     }
   }
 
-  console.log(`[test-guard] OK — running against DB "${dbName}" on ${host}.`);
+  console.log(`[test-guard] OK — running against DB ${where}.`);
 }

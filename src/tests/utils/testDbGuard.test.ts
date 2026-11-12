@@ -71,6 +71,14 @@ describe('assertTestDatabase', () => {
     ).to.throw(/YAPBAY_PROD_DB_HOSTS/);
   });
 
+  it('ignores the override when the caller disallows it', () => {
+    Object.assign(process.env, {
+      POSTGRES_URL: 'postgresql://u:p@localhost:5432/yapbay',
+      YAPBAY_TEST_DB_OVERRIDE: '1',
+    });
+    expect(() => assertTestDatabase({ allowOverride: false })).to.throw(/not honoured/);
+  });
+
   it('checks a ?host= query parameter, not the URL hostname', () => {
     expect(
       run({

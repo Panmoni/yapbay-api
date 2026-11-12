@@ -211,8 +211,11 @@ class StubConnection {
     };
   }
 
-  async getMultipleAccountsInfo(keys: PublicKey[]): Promise<(AccountInfo<Buffer> | null)[]> {
-    return keys.map((k) => this.accounts.get(k.toBase58()) ?? null);
+  async getMultipleAccountsInfoAndContext(keys: PublicKey[]) {
+    return {
+      context: { slot: 1 },
+      value: keys.map((k) => this.accounts.get(k.toBase58()) ?? null),
+    };
   }
 
   clusterTime: number | null = CLUSTER_NOW_SEC;
@@ -523,6 +526,23 @@ describe('Solana auto-cancel: monitor run against the DB', () => {
       [tradeId],
     );
     expect(audit).to.deep.equal([{ actor: 'system', deadline_field: 'onchain_auto_cancel' }]);
+  });
+
+  it('cancels leg 1 of an open trade whose escrow link the listener never set', async () => {
+    const conn = new StubConnection();
+    const { tradeId } = await seedEscrow(
+      conn,
+      { state: 'Funded', fiatDeadline: nowSec - 2 * HOUR },
+      'FUNDED',
+      true,
+    );
+    await pool.query('UPDATE trades SET leg1_escrow_onchain_id = NULL WHERE id = $1', [tradeId]);
+    await run(conn);
+    const { rows } = await pool.query(
+      'SELECT overall_status, leg1_state FROM trades WHERE id = $1',
+      [tradeId],
+    );
+    expect(rows[0]).to.deep.equal({ overall_status: 'CANCELLED', leg1_state: 'CANCELLED' });
   });
 
   it('reconciles a landed signature that is not the newest attempt', async () => {

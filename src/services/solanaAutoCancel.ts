@@ -1,6 +1,5 @@
 import { utils as anchorUtils, BN, BorshCoder, type Idl } from '@coral-xyz/anchor';
 import {
-  type AccountInfo,
   type Connection,
   type Keypair,
   PublicKey,
@@ -32,8 +31,9 @@ import pool from '../db';
  * refund runs only for Funded, lib.rs:1363). A dispute needs fiat marked paid
  * (lib.rs:661-664), and marking paid needs cluster time <= fiat deadline
  * (lib.rs:324). So an escrow is only eligible once FINALIZED CLUSTER time is
- * past its deadline: from then on no transaction can move it to Disputed, and
- * the account read here cannot change state underneath the send.
+ * past its deadline, with the account snapshot read at or after that finalized
+ * slot: no later transaction can move it to Disputed, so the state read here
+ * cannot change underneath the send.
  *
  * Known limit: candidates come from escrows.state, which client-reported
  * transactions can move to a terminal value. Such an escrow drops out of
@@ -343,27 +343,42 @@ async function getAttemptHistory(networkId: number): Promise<Map<string, Attempt
 
 /** Cluster status of a signature. 'unknown' when the status RPC itself failed. */
 async function landedStatus(connection: Connection, signatures: string[]): Promise<LandedStatus[]> {
-  try {
-    const { value } = await connection.getSignatureStatuses(signatures, {
-      searchTransactionHistory: true,
-    });
-    return value.map((s) =>
-      s !== null &&
-      s.err === null &&
-      (s.confirmationStatus === 'confirmed' || s.confirmationStatus === 'finalized')
-        ? 'landed'
-        : 'not_landed',
-    );
-  } catch (error) {
-    console.error(`[EscrowMonitor] Could not read status of ${signatures.join(', ')}:`, error);
-    return signatures.map(() => 'unknown');
+  const out: LandedStatus[] = [];
+  // getSignatureStatuses accepts at most 256 signatures per call.
+  for (let i = 0; i < signatures.length; i += 256) {
+    const chunk = signatures.slice(i, i + 256);
+    try {
+      const { value } = await connection.getSignatureStatuses(chunk, {
+        searchTransactionHistory: true,
+      });
+      for (const s of value) {
+        out.push(
+          s !== null &&
+            s.err === null &&
+            (s.confirmationStatus === 'confirmed' || s.confirmationStatus === 'finalized')
+            ? 'landed'
+            : 'not_landed',
+        );
+      }
+    } catch (error) {
+      console.error(`[EscrowMonitor] Could not read status of ${chunk.join(', ')}:`, error);
+      out.push(...chunk.map((): LandedStatus => 'unknown'));
+    }
   }
+  return out;
 }
 
-/** Finalized cluster block time in unix seconds, or null when it cannot be read. */
-async function finalizedClusterTime(connection: Connection): Promise<number | null> {
+/** Finalized slot, and its block time in unix seconds (null when unreadable). */
+async function finalizedClusterTime(
+  connection: Connection,
+): Promise<{ slot: number; time: number | null }> {
   const slot = await connection.getSlot('finalized');
-  return connection.getBlockTime(slot);
+  try {
+    return { slot, time: await connection.getBlockTime(slot) };
+  } catch (error) {
+    console.error(`[EscrowMonitor] Could not read block time of finalized slot ${slot}:`, error);
+    return { slot, time: null };
+  }
 }
 
 async function insertAttempt(
@@ -381,19 +396,29 @@ async function insertAttempt(
   );
 }
 
-/** Cancel the trade leg funded by this escrow, if the trade is still open. */
+/**
+ * Cancel the trade leg funded by this escrow, if the trade is still open. The
+ * leg is found by its escrow link; the Solana listener sets that link
+ * (solanaEvents.ts:499) but can miss it, so a trade with neither leg linked is
+ * taken to be leg 1, which is the only leg the Solana flow funds today.
+ */
 async function cancelTradeLeg(
   client: PoolClient,
   networkId: number,
   candidate: SolanaAutoCancelCandidate,
 ): Promise<void> {
+  const legMatch = {
+    leg1: `(leg1_escrow_onchain_id = $3
+            OR (leg1_escrow_onchain_id IS NULL AND leg2_escrow_onchain_id IS NULL))`,
+    leg2: 'leg2_escrow_onchain_id = $3',
+  };
   for (const leg of ['leg1', 'leg2'] as const) {
     const { rowCount } = await client.query(
       `UPDATE trades
           SET ${leg}_state = 'CANCELLED', ${leg}_cancelled_at = NOW(),
               overall_status = 'CANCELLED', cancelled = TRUE, updated_at = NOW()
         WHERE id = $1 AND network_id = $2 AND overall_status = 'IN_PROGRESS'
-          AND ${leg}_escrow_onchain_id = $3
+          AND ${legMatch[leg]}
           AND ${leg}_state NOT IN ('RELEASED', 'CANCELLED', 'RESOLVED')`,
       [candidate.tradeDbId, networkId, candidate.escrowOnchainId],
     );
@@ -405,6 +430,14 @@ async function cancelTradeLeg(
       );
       return;
     }
+  }
+  const { rows } = await client.query('SELECT overall_status FROM trades WHERE id = $1', [
+    candidate.tradeDbId,
+  ]);
+  if (rows[0]?.overall_status === 'IN_PROGRESS') {
+    console.error(
+      `[EscrowMonitor] Trade ${candidate.tradeDbId} is still IN_PROGRESS after its escrow ${candidate.escrowOnchainId} was auto-cancelled; no leg matched`,
+    );
   }
 }
 
@@ -430,6 +463,8 @@ async function recordSuccess(
        VALUES ($1, $2, $3, 'SUCCESS')`,
       [escrowId.toString(), networkId, signature],
     );
+    // Trades before escrows: the same lock order as src/routes/transactions/record.ts.
+    await cancelTradeLeg(client, networkId, candidate);
     const { rowCount } = await client.query(
       `UPDATE escrows
           SET state = 'AUTO_CANCELLED', current_balance = 0,
@@ -442,7 +477,6 @@ async function recordSuccess(
         `[EscrowMonitor] Escrow row ${candidate.dbId} (on-chain ${escrowId}) was no longer open when recording ${signature}`,
       );
     }
-    await cancelTradeLeg(client, networkId, candidate);
     await client.query('COMMIT');
   } catch (error) {
     try {
@@ -613,14 +647,22 @@ async function processBatch(
     return;
   }
 
-  const infos: (AccountInfo<Buffer> | null)[] = await cfg.connection.getMultipleAccountsInfo(
+  // Finalized slot first, then accounts read at or after it: the cluster time
+  // is then a floor on the time of the account snapshot.
+  const finalized = await finalizedClusterTime(cfg.connection);
+  const { context, value: infos } = await cfg.connection.getMultipleAccountsInfoAndContext(
     resolved.map((r) => r.pda),
-    'confirmed',
+    { commitment: 'confirmed', minContextSlot: finalized.slot },
   );
-  // Read after the accounts, so it is a floor on the time of that read.
-  const clusterSec = await finalizedClusterTime(cfg.connection);
+  if (context.slot < finalized.slot) {
+    throw new Error(
+      `account snapshot slot ${context.slot} is behind finalized slot ${finalized.slot}`,
+    );
+  }
+  const clusterSec = finalized.time;
   if (clusterSec === null) {
-    throw new Error('finalized cluster block time unavailable');
+    // Fail closed for sends; closed-escrow reconciles below still run.
+    summary.batchErrors++;
   }
   const nowSec = Math.floor((cfg.now ? cfg.now() : Date.now()) / 1000);
   const delaySec = cfg.delayHours * 3600;
@@ -636,7 +678,7 @@ async function processBatch(
       await reconcileClosed(cfg, c, escrowId, past, summary);
       continue;
     }
-    if (past?.inFlight || past?.recentFailure) {
+    if (clusterSec === null || past?.inFlight || past?.recentFailure) {
       continue;
     }
     if (!info.owner.equals(cfg.programId)) {

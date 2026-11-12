@@ -545,6 +545,29 @@ describe('Solana auto-cancel: monitor run against the DB', () => {
     expect(rows[0]).to.deep.equal({ overall_status: 'CANCELLED', leg1_state: 'CANCELLED' });
   });
 
+  it('leaves an unlinked trade open while another of its escrows is still open', async () => {
+    const conn = new StubConnection();
+    const { tradeId } = await seedEscrow(
+      conn,
+      { state: 'Funded', fiatDeadline: nowSec - 2 * HOUR },
+      'FUNDED',
+      true,
+    );
+    await pool.query('UPDATE trades SET leg1_escrow_onchain_id = NULL WHERE id = $1', [tradeId]);
+    const { rows: sibling } = await pool.query(
+      `INSERT INTO escrows (trade_id, network_id, escrow_address, seller_address, buyer_address,
+         arbitrator_address, amount, state, sequential, network_family)
+       SELECT trade_id, network_id, escrow_address, seller_address, buyer_address,
+              arbitrator_address, amount, 'FUNDED', false, 'solana'
+         FROM escrows WHERE trade_id = $1 RETURNING id`,
+      [tradeId],
+    );
+    createdEscrowIds.push(sibling[0].id);
+    await run(conn);
+    const { rows } = await pool.query('SELECT overall_status FROM trades WHERE id = $1', [tradeId]);
+    expect(rows[0].overall_status).to.equal('IN_PROGRESS');
+  });
+
   it('reconciles a landed signature that is not the newest attempt', async () => {
     const conn = new StubConnection();
     const { dbId, escrow, pda } = await seedEscrow(conn, { depositDeadline: nowSec - 5 * HOUR });

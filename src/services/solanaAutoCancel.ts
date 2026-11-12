@@ -407,12 +407,22 @@ async function cancelTradeLeg(
   networkId: number,
   candidate: SolanaAutoCancelCandidate,
 ): Promise<void> {
+  // The unlinked fallback applies only when no other escrow of the trade is
+  // still open: /escrows/record allows several escrow rows per trade.
   const legMatch = {
     leg1: `(leg1_escrow_onchain_id = $3
-            OR (leg1_escrow_onchain_id IS NULL AND leg2_escrow_onchain_id IS NULL))`,
+            OR (leg1_escrow_onchain_id IS NULL AND leg2_escrow_onchain_id IS NULL
+                AND NOT EXISTS (
+                  SELECT 1 FROM escrows e
+                   WHERE e.trade_id = trades.id AND e.network_id = $2 AND e.id <> $4
+                     AND e.state IN ('CREATED', 'FUNDED', 'DISPUTED'))))`,
     leg2: 'leg2_escrow_onchain_id = $3',
   };
   for (const leg of ['leg1', 'leg2'] as const) {
+    const params: unknown[] = [candidate.tradeDbId, networkId, candidate.escrowOnchainId];
+    if (leg === 'leg1') {
+      params.push(candidate.dbId);
+    }
     const { rowCount } = await client.query(
       `UPDATE trades
           SET ${leg}_state = 'CANCELLED', ${leg}_cancelled_at = NOW(),
@@ -420,7 +430,7 @@ async function cancelTradeLeg(
         WHERE id = $1 AND network_id = $2 AND overall_status = 'IN_PROGRESS'
           AND ${legMatch[leg]}
           AND ${leg}_state NOT IN ('RELEASED', 'CANCELLED', 'RESOLVED')`,
-      [candidate.tradeDbId, networkId, candidate.escrowOnchainId],
+      params,
     );
     if (rowCount) {
       await client.query(
@@ -663,6 +673,9 @@ async function processBatch(
   if (clusterSec === null) {
     // Fail closed for sends; closed-escrow reconciles below still run.
     summary.batchErrors++;
+    console.error(
+      `[EscrowMonitor] No block time for finalized slot ${finalized.slot} on network ${cfg.networkId}; not sending this batch`,
+    );
   }
   const nowSec = Math.floor((cfg.now ? cfg.now() : Date.now()) / 1000);
   const delaySec = cfg.delayHours * 3600;

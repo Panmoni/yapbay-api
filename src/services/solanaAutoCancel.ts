@@ -40,10 +40,11 @@ import pool from '../db';
  * auto-cancel; the seller can still call `cancel_escrow` themselves.
  */
 
-export const TOKEN_PROGRAM_ID = new PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA');
-export const ASSOCIATED_TOKEN_PROGRAM_ID = new PublicKey(
-  'ATokenGPvbdGVxr1b2hvZbsx8BpgfoHVc8JQbFE8kHbM',
-);
+// From Anchor rather than hand-typed: a wrong associated token program id
+// derives a seller token account that does not exist, and every Funded refund
+// then fails preflight with AccountNotInitialized (PAN-41).
+export const TOKEN_PROGRAM_ID = anchorUtils.token.TOKEN_PROGRAM_ID;
+export const ASSOCIATED_TOKEN_PROGRAM_ID = anchorUtils.token.ASSOCIATED_PROGRAM_ID;
 
 /** getMultipleAccountsInfo accepts at most 100 keys per call. */
 const MAX_ACCOUNTS_PER_RPC = 100;

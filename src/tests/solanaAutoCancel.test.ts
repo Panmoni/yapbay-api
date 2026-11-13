@@ -3,7 +3,7 @@ import {
   type AccountInfo,
   type Connection,
   Keypair,
-  type PublicKey,
+  PublicKey,
   Transaction,
 } from '@solana/web3.js';
 import { expect } from 'chai';
@@ -129,6 +129,21 @@ describe('Solana auto-cancel: eligibility', () => {
 
 describe('Solana auto-cancel: instruction building', () => {
   const arb = Keypair.generate().publicKey;
+
+  it('derives the seller refund account under the SPL associated token program', () => {
+    // Independent of the service's constants: the program does not check this
+    // account, so a wrong derivation only shows up as a failed refund.
+    const owner = Keypair.generate().publicKey;
+    const expected = PublicKey.findProgramAddressSync(
+      [
+        owner.toBuffer(),
+        new PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA').toBuffer(),
+        usdcMint.toBuffer(),
+      ],
+      new PublicKey('ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL'),
+    )[0];
+    expect(deriveAssociatedTokenAddress(owner, usdcMint).equals(expected)).to.equal(true);
+  });
 
   it('passes no vault or seller token account for a Created escrow', () => {
     const e = escrowFixture({ arbitrator: arb });

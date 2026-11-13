@@ -3,16 +3,16 @@
 import './lib/requireTestDb';
 import assert from 'node:assert/strict';
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { BN, BorshCoder, type Idl } from '@coral-xyz/anchor';
-import { Connection, Keypair, PublicKey, SystemProgram } from '@solana/web3.js';
+import { utils as anchorUtils, BN, BorshCoder, type Idl } from '@coral-xyz/anchor';
+import { Connection, Keypair, PublicKey, SystemProgram, Transaction } from '@solana/web3.js';
 import idlJson from '../src/contracts/solana/idl.json';
 import pool from '../src/db';
 import {
-  deriveAssociatedTokenAddress,
   deriveEscrowPda,
   deriveEscrowTokenPda,
   runSolanaAutoCancel,
@@ -298,10 +298,19 @@ async function startValidator(
   child.on('error', (e) => {
     spawnError = e;
   });
+  // --quiet keeps stdout nearly empty; the cause of a failed start is usually
+  // at the end of the ledger's validator.log.
+  const logTail = () => {
+    try {
+      return fs.readFileSync(path.join(ledgerDir, 'validator.log'), 'utf8').slice(-4000);
+    } catch {
+      return '';
+    }
+  };
   return {
     child,
     error: () => spawnError,
-    output: () => out,
+    output: () => `${out}\n--- validator.log tail ---\n${logTail()}`,
     rpcUrl: `http://127.0.0.1:${base}`,
     unit,
   };
@@ -312,23 +321,28 @@ function exited(child: ChildProcess): boolean {
 }
 
 async function stopValidator(v: Validator): Promise<void> {
-  const { child } = v;
+  const { child, unit } = v;
+  const systemctl = (args: string[]) =>
+    spawnSync('systemctl', ['--user', ...args], { stdio: 'ignore', timeout: 15_000 }).status;
+  if (unit) {
+    // The child is only the systemd-run client and may already be gone (a
+    // Ctrl-C reaches it too), so stop the unit itself and confirm it stopped.
+    systemctl(['stop', unit]);
+    if (systemctl(['is-active', '--quiet', unit]) === 0) {
+      systemctl(['kill', '--signal=SIGKILL', unit]);
+      if (systemctl(['is-active', '--quiet', unit]) === 0) {
+        throw new Error(`validator unit ${unit} is still active`);
+      }
+    }
+    return;
+  }
   if (exited(child) || v.error()) {
     return;
   }
   const done = new Promise<void>((resolve) => child.once('exit', () => resolve()));
-  const systemctl = (args: string[]) =>
-    spawnSync('systemctl', ['--user', ...args], { stdio: 'ignore', timeout: 15_000 });
-  if (v.unit) {
-    systemctl(['stop', v.unit]);
-  } else {
-    child.kill('SIGTERM');
-  }
+  child.kill('SIGTERM');
   const timeout = new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), 10_000));
   if ((await Promise.race([done, timeout])) === 'timeout') {
-    if (v.unit) {
-      systemctl(['kill', '--signal=SIGKILL', v.unit]);
-    }
     child.kill('SIGKILL');
     await done;
   }
@@ -423,6 +437,8 @@ async function main(): Promise<void> {
           await fn();
         } catch (error) {
           console.error(`Cleanup failed (${what}):`, error);
+          // A run that passed but could not clean up still exits non-zero.
+          process.exitCode = 1;
         }
       };
       let stopped = true;
@@ -438,17 +454,47 @@ async function main(): Promise<void> {
       } else {
         console.error(`Validator may still be running; left its ledger at ${tmp}`);
       }
-      await step('delete seeded rows', async () => {
-        await pool.query(
+      // The finalized-row triggers (migrations 0037/0038) forbid deleting an
+      // AUTO_CANCELLED escrow or a CANCELLED trade, so those rows, and the
+      // offers and accounts they reference, stay behind. Delete the rest.
+      await step('delete attempt rows', () =>
+        pool.query(
           'DELETE FROM contract_auto_cancellations WHERE network_id = $1 AND escrow_id = ANY($2)',
           [networkId, created.onchainIds],
-        );
-        await pool.query('DELETE FROM escrows WHERE id = ANY($1)', [created.escrows]);
-        // trade_cancellations rows go with their trade (ON DELETE CASCADE).
-        await pool.query('DELETE FROM trades WHERE id = ANY($1)', [created.trades]);
-        await pool.query('DELETE FROM offers WHERE id = ANY($1)', [created.offers]);
-        await pool.query('DELETE FROM accounts WHERE id = ANY($1)', [created.accounts]);
-      });
+        ),
+      );
+      await step('delete open escrows', () =>
+        pool.query(
+          `DELETE FROM escrows WHERE id = ANY($1)
+             AND state NOT IN ('RELEASED', 'CANCELLED', 'AUTO_CANCELLED', 'RESOLVED')`,
+          [created.escrows],
+        ),
+      );
+      // trade_cancellations rows go with their trade (ON DELETE CASCADE).
+      await step('delete open trades', () =>
+        pool.query(
+          `DELETE FROM trades t WHERE t.id = ANY($1) AND t.overall_status = 'IN_PROGRESS'
+             AND NOT EXISTS (SELECT 1 FROM escrows e WHERE e.trade_id = t.id)`,
+          [created.trades],
+        ),
+      );
+      for (const [table, ids] of [
+        ['offers', created.offers],
+        ['accounts', created.accounts],
+      ] as const) {
+        for (const id of ids) {
+          await step(`delete ${table} ${id}`, async () => {
+            try {
+              await pool.query(`DELETE FROM ${table} WHERE id = $1`, [id]);
+            } catch (error) {
+              // Still referenced by a finalized trade that has to stay.
+              if ((error as { code?: string }).code !== '23503') {
+                throw error;
+              }
+            }
+          });
+        }
+      }
       await step('close DB pool', () => pool.end());
     })();
     return cleaning;
@@ -525,7 +571,12 @@ async function main(): Promise<void> {
         escrowDbId: rows[0].id,
         pda,
         vault: deriveEscrowTokenPda(PROGRAM_ID, pda),
-        sellerAta: deriveAssociatedTokenAddress(seller.publicKey, usdcMint),
+        // Derived here rather than with the service's helper: the program does
+        // not check this account, so a wrong derivation must fail the test.
+        sellerAta: PublicKey.findProgramAddressSync(
+          [seller.publicKey.toBuffer(), TOKEN_PROGRAM_ID.toBuffer(), usdcMint.toBuffer()],
+          new PublicKey('ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL'),
+        )[0],
       });
     }
 
@@ -557,11 +608,26 @@ async function main(): Promise<void> {
     }
 
     // 3. Start the local validator.
-    console.log(`Starting solana-test-validator with ${programSo}`);
+    const soHash = createHash('sha256').update(fs.readFileSync(programSo)).digest('hex');
+    console.log(`Starting solana-test-validator with ${programSo} (sha256 ${soHash})`);
     validator = await startValidator(programSo, path.join(tmp, 'ledger'), accountFiles);
     const connection = new Connection(validator.rpcUrl, 'confirmed');
     await waitForFinalizedTime(connection, validator);
     console.log(`Validator ready at ${validator.rpcUrl}`);
+
+    // Audit trail: the service must record its PENDING row before a cancel
+    // leaves the process, so a crash between send and confirm keeps the signature.
+    const sendRaw = connection.sendRawTransaction.bind(connection);
+    connection.sendRawTransaction = async (raw, opts) => {
+      const tx = Transaction.from(raw as Buffer);
+      const signature = anchorUtils.bytes.bs58.encode(tx.signature as Buffer);
+      const { rows: pending } = await pool.query(
+        "SELECT 1 FROM contract_auto_cancellations WHERE transaction_hash = $1 AND status = 'PENDING'",
+        [signature],
+      );
+      assert.equal(pending.length, 1, `no PENDING row before sending ${signature}`);
+      return sendRaw(raw, opts);
+    };
 
     const run = () =>
       runSolanaAutoCancel({
@@ -665,10 +731,21 @@ async function main(): Promise<void> {
     }
 
     // 5. Second run: nothing left to cancel, nothing sent, nothing recorded.
+    const arbLamportsBefore = await connection.getBalance(arbitrator.publicKey);
     const second = await run();
     console.log('Second run:', JSON.stringify(second));
+    // It really ran (no lock skip, no thrown batch) and saw our open control escrow.
+    assert.equal(second.skippedLocked, false, 'second run skipped on the network lock');
+    assert.equal(second.batchErrors, 0);
+    assert.ok(second.candidates >= 1, 'second run should still see the control escrow');
     assert.equal(second.cancelled, 0, 'second run should cancel nothing');
     assert.equal(second.failed, 0);
+    // Every transaction costs the arbitrator a fee, so an unchanged balance means none was sent.
+    assert.equal(
+      await connection.getBalance(arbitrator.publicKey),
+      arbLamportsBefore,
+      'second run should send no transaction',
+    );
     const { rows: count } = await pool.query(
       'SELECT COUNT(*)::int AS n FROM contract_auto_cancellations WHERE network_id = $1 AND escrow_id = ANY($2)',
       [networkId, seeded.map((e) => e.escrowId.toString())],
@@ -685,7 +762,7 @@ async function main(): Promise<void> {
 }
 
 main().then(
-  () => process.exit(0),
+  () => process.exit(process.exitCode ?? 0),
   (error) => {
     console.error('❌ Escrow auto-cancel end-to-end test failed:', error);
     process.exit(1);

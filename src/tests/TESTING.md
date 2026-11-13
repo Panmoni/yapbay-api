@@ -377,7 +377,7 @@ npm test -- --grep "Multi-Network"
 4. Checks on-chain that both expired escrows are closed and the seller's token account holds amount + fee, and in the DB that each has `PENDING` then `SUCCESS` rows in `contract_auto_cancellations`, an `AUTO_CANCELLED` escrow row, a cancelled trade and a `trade_cancellations` row. The escrow inside the delay must be untouched.
 5. Runs the monitor again and checks it sends and records nothing.
 
-It then stops the validator and deletes the rows it seeded. Nothing goes to devnet or mainnet.
+It then stops the validator and deletes the rows it seeded, except those the finalized-row triggers (migrations 0037/0038) protect: the `AUTO_CANCELLED` escrows, their `CANCELLED` trades, and the offers and accounts those reference. A cleanup error makes the run exit non-zero even if every check passed. Ctrl-C also cleans up. No transaction goes to devnet or mainnet.
 
 Prerequisites:
 

@@ -4,10 +4,11 @@ import './lib/requireTestDb';
 import assert from 'node:assert/strict';
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { BN, BorshCoder, type Idl } from '@coral-xyz/anchor';
-import { Connection, Keypair, PublicKey } from '@solana/web3.js';
+import { Connection, Keypair, PublicKey, SystemProgram } from '@solana/web3.js';
 import idlJson from '../src/contracts/solana/idl.json';
 import pool from '../src/db';
 import {
@@ -26,20 +27,22 @@ import {
 /**
  * End-to-end check of escrow auto-cancel and refund (PAN-41).
  *
- * Starts a throwaway solana-test-validator on 127.0.0.1 running the real
- * escrow program, preloaded with escrow accounts whose deadlines are already
- * past, seeds matching rows in the test database, and runs the monitor's
- * Solana auto-cancel (runSolanaAutoCancel, what EscrowMonitoringService calls
- * on each tick) against that validator. It then checks, on-chain and in the
- * DB, that expired escrows were cancelled and refunded, the cancellation was
- * recorded, a not-yet-eligible escrow was left alone, and a second run sends
- * nothing.
+ * Starts a throwaway solana-test-validator (RPC on 127.0.0.1) running the
+ * real escrow program, preloaded with escrow accounts whose deadlines are
+ * already past, seeds matching rows in the test database, and runs the
+ * monitor's Solana auto-cancel against that validator: runSolanaAutoCancel,
+ * which EscrowMonitoringService.monitorSolanaEscrows calls on each tick
+ * (src/services/escrowMonitoringService.ts). It then checks, on-chain and in
+ * the DB, that expired escrows were cancelled and refunded, the cancellation
+ * was recorded, a not-yet-eligible escrow was left alone, and a second run
+ * sends nothing.
  *
- * Nothing leaves this machine: the only cluster is the local validator this
- * script spawns, and the arbitrator is a keypair generated per run.
+ * No transaction leaves this machine: the only cluster is the local validator
+ * this script spawns, and the arbitrator is a keypair generated per run.
  *
  * Prerequisites: solana-test-validator on PATH, and the compiled program
- * (yapbay-solana `anchor build` output). Override its path with
+ * (yapbay-solana `anchor build` output). The default path assumes the main
+ * checkout sits next to yapbay-solana; from a worktree, set
  * YAPBAY_SOLANA_PROGRAM_SO.
  */
 
@@ -168,6 +171,10 @@ function writeAccountFile(
 /** Absolute path of an executable on PATH, or null. */
 function which(cmd: string): string | null {
   for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
+    // An empty or relative entry would resolve against the cwd.
+    if (!path.isAbsolute(dir)) {
+      continue;
+    }
     const p = path.join(dir, cmd);
     try {
       fs.accessSync(p, fs.constants.X_OK);
@@ -179,8 +186,34 @@ function which(cmd: string): string | null {
   return null;
 }
 
+/** True when nothing listens on 127.0.0.1:port. */
+function portFree(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const srv = net.createServer();
+    srv.once('error', () => resolve(false));
+    srv.listen(port, '127.0.0.1', () => srv.close(() => resolve(true)));
+  });
+}
+
+/** A base port whose RPC, websocket, faucet and gossip ports are all free. */
+async function pickBasePort(): Promise<number> {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const base = 42_000 + Math.floor(Math.random() * 400) * 50;
+    let free = true;
+    for (let p = base; p < base + 4 && free; p++) {
+      free = await portFree(p);
+    }
+    if (free) {
+      return base;
+    }
+  }
+  throw new Error('no free port range for solana-test-validator after 20 tries');
+}
+
 interface Validator {
   child: ChildProcess;
+  /** Spawn failure, if any (binary not executable, systemd-run refused). */
+  error: () => Error | null;
   /** Last output of the validator, for error messages. */
   output: () => string;
   rpcUrl: string;
@@ -189,22 +222,23 @@ interface Validator {
 }
 
 /**
- * Agave 3 unpacks the genesis archive through io_uring and fails with ENOMEM
- * under the common 8 MB RLIMIT_MEMLOCK, which only root can raise. On Linux
- * with systemd, run the validator as a transient user unit whose seccomp
- * filter answers io_uring_setup with ENOSYS; Agave then falls back to plain
- * I/O. RuntimeMaxSec stops it even if this script dies without cleaning up.
+ * Agave 3 unpacks the genesis archive through io_uring. Observed with Agave
+ * 3.0.13: under the common 8 MB RLIMIT_MEMLOCK, which only root can raise, it
+ * fails with "Cannot allocate memory (os error 12)". On Linux with systemd,
+ * run the validator as a transient user unit whose seccomp filter answers
+ * io_uring_setup with ENOSYS; Agave then falls back to plain I/O.
+ * RuntimeMaxSec stops it even if this script dies without cleaning up.
  */
-function startValidator(
+async function startValidator(
   programSo: string,
   ledgerDir: string,
   accountFiles: { pubkey: PublicKey; file: string }[],
-): Validator {
+): Promise<Validator> {
   const binary = which('solana-test-validator');
   if (!binary) {
     throw new Error('solana-test-validator is not on PATH; install the Solana CLI');
   }
-  const base = 42_000 + Math.floor(Math.random() * 400) * 50;
+  const base = await pickBasePort();
   const args = [
     '--ledger',
     ledgerDir,
@@ -260,27 +294,43 @@ function startValidator(
   };
   child.stdout?.on('data', keep);
   child.stderr?.on('data', keep);
-  return { child, output: () => out, rpcUrl: `http://127.0.0.1:${base}`, unit };
+  let spawnError: Error | null = null;
+  child.on('error', (e) => {
+    spawnError = e;
+  });
+  return {
+    child,
+    error: () => spawnError,
+    output: () => out,
+    rpcUrl: `http://127.0.0.1:${base}`,
+    unit,
+  };
+}
+
+function exited(child: ChildProcess): boolean {
+  return child.exitCode !== null || child.signalCode !== null;
 }
 
 async function stopValidator(v: Validator): Promise<void> {
   const { child } = v;
-  if (child.exitCode !== null || child.signalCode !== null) {
+  if (exited(child) || v.error()) {
     return;
   }
-  const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+  const done = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+  const systemctl = (args: string[]) =>
+    spawnSync('systemctl', ['--user', ...args], { stdio: 'ignore', timeout: 15_000 });
   if (v.unit) {
-    spawnSync('systemctl', ['--user', 'stop', v.unit], { stdio: 'ignore' });
+    systemctl(['stop', v.unit]);
   } else {
     child.kill('SIGTERM');
   }
   const timeout = new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), 10_000));
-  if ((await Promise.race([exited, timeout])) === 'timeout') {
+  if ((await Promise.race([done, timeout])) === 'timeout') {
     if (v.unit) {
-      spawnSync('systemctl', ['--user', 'kill', '--signal=SIGKILL', v.unit], { stdio: 'ignore' });
+      systemctl(['kill', '--signal=SIGKILL', v.unit]);
     }
     child.kill('SIGKILL');
-    await exited;
+    await done;
   }
 }
 
@@ -288,8 +338,14 @@ async function stopValidator(v: Validator): Promise<void> {
 async function waitForFinalizedTime(connection: Connection, v: Validator): Promise<void> {
   const deadline = Date.now() + 120_000;
   while (Date.now() < deadline) {
-    if (v.child.exitCode !== null) {
-      throw new Error(`solana-test-validator exited with ${v.child.exitCode}: ${v.output()}`);
+    const spawnError = v.error();
+    if (spawnError) {
+      throw new Error(`could not start solana-test-validator: ${spawnError.message}`);
+    }
+    if (exited(v.child)) {
+      throw new Error(
+        `solana-test-validator exited (${v.child.exitCode ?? v.child.signalCode}): ${v.output()}`,
+      );
     }
     try {
       const slot = await connection.getSlot('finalized');
@@ -357,6 +413,56 @@ async function main(): Promise<void> {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'yapbay-escrow-monitor-'));
   let validator: Validator | undefined;
 
+  // Each step is guarded and logged, never thrown, so one failure cannot skip
+  // the rest or mask the test's own error. Runs once, from finally or a signal.
+  let cleaning: Promise<void> | undefined;
+  const cleanup = () => {
+    cleaning ??= (async () => {
+      const step = async (what: string, fn: () => unknown) => {
+        try {
+          await fn();
+        } catch (error) {
+          console.error(`Cleanup failed (${what}):`, error);
+        }
+      };
+      let stopped = true;
+      await step('stop validator', async () => {
+        if (validator) {
+          stopped = false;
+          await stopValidator(validator);
+          stopped = true;
+        }
+      });
+      if (stopped) {
+        await step('remove temp dir', () => fs.rmSync(tmp, { recursive: true, force: true }));
+      } else {
+        console.error(`Validator may still be running; left its ledger at ${tmp}`);
+      }
+      await step('delete seeded rows', async () => {
+        await pool.query(
+          'DELETE FROM contract_auto_cancellations WHERE network_id = $1 AND escrow_id = ANY($2)',
+          [networkId, created.onchainIds],
+        );
+        await pool.query('DELETE FROM escrows WHERE id = ANY($1)', [created.escrows]);
+        // trade_cancellations rows go with their trade (ON DELETE CASCADE).
+        await pool.query('DELETE FROM trades WHERE id = ANY($1)', [created.trades]);
+        await pool.query('DELETE FROM offers WHERE id = ANY($1)', [created.offers]);
+        await pool.query('DELETE FROM accounts WHERE id = ANY($1)', [created.accounts]);
+      });
+      await step('close DB pool', () => pool.end());
+    })();
+    return cleaning;
+  };
+  for (const [signal, code] of [
+    ['SIGINT', 130],
+    ['SIGTERM', 143],
+  ] as const) {
+    process.once(signal, () => {
+      console.error(`${signal} received; cleaning up`);
+      cleanup().finally(() => process.exit(code));
+    });
+  }
+
   try {
     // 1. Seed the test DB.
     for (const spec of specs) {
@@ -392,8 +498,9 @@ async function main(): Promise<void> {
       const { rows } = await pool.query(
         `INSERT INTO escrows (trade_id, network_id, escrow_address, onchain_escrow_id, seller_address,
            buyer_address, arbitrator_address, amount, state, sequential, network_family, program_id,
-           escrow_pda, escrow_onchain_id, trade_onchain_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 10, $8, false, 'solana', $9, $3, $4, $10) RETURNING id`,
+           escrow_pda, escrow_onchain_id, trade_onchain_id, current_balance)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 10, $8, false, 'solana', $9, $3, $4, $10, $11)
+         RETURNING id`,
         [
           trade.id,
           networkId,
@@ -405,6 +512,8 @@ async function main(): Promise<void> {
           spec.state === 'Funded' ? 'FUNDED' : 'CREATED',
           PROGRAM_ID.toBase58(),
           String(trade.id),
+          // Non-zero for funded rows, so the post-cancel 0 proves the service wrote it.
+          spec.state === 'Funded' ? 10 : 0,
         ],
       );
       created.escrows.push(rows[0].id);
@@ -425,15 +534,17 @@ async function main(): Promise<void> {
     const add = (pubkey: PublicKey, owner: PublicKey, data: Buffer, lamports?: number) =>
       accountFiles.push({ pubkey, file: writeAccountFile(tmp, pubkey, owner, data, lamports) });
 
-    add(
-      arbitrator.publicKey,
-      new PublicKey('11111111111111111111111111111111'),
-      Buffer.alloc(0),
-      10e9,
-    );
+    add(arbitrator.publicKey, SystemProgram.programId, Buffer.alloc(0), 10e9);
     add(usdcMint, TOKEN_PROGRAM_ID, encodeMint(arbitrator.publicKey));
+    // Lamports the seller should receive when the program closes its accounts.
+    const expectedRent = new Map<SeededEscrow, number>();
     for (const e of seeded) {
-      add(e.pda, PROGRAM_ID, await encodeEscrow(e, arbitrator.publicKey));
+      const escrowData = await encodeEscrow(e, arbitrator.publicKey);
+      add(e.pda, PROGRAM_ID, escrowData);
+      expectedRent.set(
+        e,
+        rentExempt(escrowData.length) + (e.state === 'Funded' ? rentExempt(TOKEN_ACCOUNT_SIZE) : 0),
+      );
       if (e.state === 'Funded') {
         // The vault is its own token authority (token::authority = escrow_token_account).
         add(
@@ -447,7 +558,7 @@ async function main(): Promise<void> {
 
     // 3. Start the local validator.
     console.log(`Starting solana-test-validator with ${programSo}`);
-    validator = startValidator(programSo, path.join(tmp, 'ledger'), accountFiles);
+    validator = await startValidator(programSo, path.join(tmp, 'ledger'), accountFiles);
     const connection = new Connection(validator.rpcUrl, 'confirmed');
     await waitForFinalizedTime(connection, validator);
     console.log(`Validator ready at ${validator.rpcUrl}`);
@@ -508,9 +619,11 @@ async function main(): Promise<void> {
             `${e.label}: seller should get amount + fee back`,
           );
         }
-        assert.ok(
-          sellerAcct && sellerAcct.lamports > 0,
-          `${e.label}: seller should get the rent back`,
+        // The seller account did not exist before, so its balance is exactly the refunded rent.
+        assert.equal(
+          sellerAcct?.lamports,
+          expectedRent.get(e),
+          `${e.label}: seller should get the escrow${e.state === 'Funded' ? ' and vault' : ''} rent back`,
         );
 
         assert.deepEqual(
@@ -560,30 +673,14 @@ async function main(): Promise<void> {
       'SELECT COUNT(*)::int AS n FROM contract_auto_cancellations WHERE network_id = $1 AND escrow_id = ANY($2)',
       [networkId, seeded.map((e) => e.escrowId.toString())],
     );
-    assert.equal(count[0].n, 4, 'second run should record no new attempts');
+    // PENDING + SUCCESS per cancelled escrow, none for the one left alone.
+    const expectedRows = 2 * seeded.filter((e) => e.expectCancel).length;
+    assert.equal(count[0].n, expectedRows, 'second run should record no new attempts');
     console.log('  ✅ second run sent and recorded nothing');
 
     console.log('\n🎉 Escrow auto-cancel end-to-end test passed');
   } finally {
-    if (validator) {
-      await stopValidator(validator);
-    }
-    fs.rmSync(tmp, { recursive: true, force: true });
-    // A cleanup error is logged, never thrown, so it cannot mask the test's own error.
-    try {
-      await pool.query(
-        'DELETE FROM contract_auto_cancellations WHERE network_id = $1 AND escrow_id = ANY($2)',
-        [networkId, created.onchainIds],
-      );
-      await pool.query('DELETE FROM escrows WHERE id = ANY($1)', [created.escrows]);
-      // trade_cancellations rows go with their trade (ON DELETE CASCADE).
-      await pool.query('DELETE FROM trades WHERE id = ANY($1)', [created.trades]);
-      await pool.query('DELETE FROM offers WHERE id = ANY($1)', [created.offers]);
-      await pool.query('DELETE FROM accounts WHERE id = ANY($1)', [created.accounts]);
-    } catch (error) {
-      console.error('Cleanup of seeded test rows failed:', error);
-    }
-    await pool.end();
+    await cleanup();
   }
 }
 

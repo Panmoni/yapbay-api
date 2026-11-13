@@ -367,6 +367,26 @@ npm test -- --grep "Solana Network"
 npm test -- --grep "Multi-Network"
 ```
 
+### Escrow Auto-Cancel End to End (`test:escrow-monitoring`)
+
+`npm run test:escrow-monitoring` (`scripts/test-escrow-monitoring.ts`) proves the monitor cancels and refunds expired Solana escrows against the real escrow program, not a stub. It:
+
+1. Seeds three escrows and their trades in the test database: one funded past its fiat deadline, one created past its deposit deadline, and one funded only 10 minutes past its fiat deadline (inside `AUTO_CANCEL_DELAY_HOURS`).
+2. Starts a throwaway `solana-test-validator` on 127.0.0.1 with the compiled program and matching escrow, vault, mint and seller token accounts preloaded.
+3. Runs the monitor's Solana auto-cancel (`runSolanaAutoCancel`, what `EscrowMonitoringService` calls each tick) with a per-run arbitrator keypair.
+4. Checks on-chain that both expired escrows are closed and the seller's token account holds amount + fee, and in the DB that each has `PENDING` then `SUCCESS` rows in `contract_auto_cancellations`, an `AUTO_CANCELLED` escrow row, a cancelled trade and a `trade_cancellations` row. The escrow inside the delay must be untouched.
+5. Runs the monitor again and checks it sends and records nothing.
+
+It then stops the validator and deletes the rows it seeded. Nothing goes to devnet or mainnet.
+
+Prerequisites:
+
+- A `_test` database (the guard above), for example the `docker-compose.test.yml` fixture with `schema.sql` loaded.
+- `solana-test-validator` on `PATH` (Solana CLI).
+- The compiled program from `anchor build` in yapbay-solana. The default path is `../yapbay-solana/target/deploy/localsolana_contracts.so` next to this checkout; set `YAPBAY_SOLANA_PROGRAM_SO` to use another.
+
+On Linux with systemd, the script runs the validator as a transient user unit that blocks `io_uring_setup`. Agave 3 otherwise fails to unpack its genesis under the default 8 MB `RLIMIT_MEMLOCK` (`Cannot allocate memory (os error 12)`).
+
 ## Conclusion
 
 This testing guide provides comprehensive coverage for Solana network integration and multi-network testing. Follow the best practices and use the provided utilities to ensure robust, maintainable tests.

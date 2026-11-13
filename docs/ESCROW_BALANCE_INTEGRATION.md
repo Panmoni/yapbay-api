@@ -214,10 +214,9 @@ try {
 ## Testing
 
 ### Test Coverage
-- Network connectivity tests for both testnet and mainnet
 - Balance consistency validation
-- Auto-cancellation eligibility checks
 - API endpoint functionality
+- Solana auto-cancel end to end: `test:escrow-monitoring` runs the monitor against a local validator with the real escrow program, and checks expired escrows are cancelled and refunded on-chain and recorded in the DB (details in `src/tests/TESTING.md`)
 
 ### Test Command
 ```bash
@@ -285,7 +284,7 @@ npm run test:escrow-monitoring
 
 ### Debug Commands
 ```bash
-# Test network connectivity
+# Auto-cancel and refund end to end, on a local validator
 npm run test:escrow-monitoring
 
 # Check balance consistency

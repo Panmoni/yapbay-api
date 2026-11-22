@@ -1,0 +1,83 @@
+import { Writable } from 'node:stream';
+import { expect } from 'chai';
+import express from 'express';
+import pino from 'pino';
+import request from 'supertest';
+import { createRequestLogger, redactOptions } from '../logger';
+import { requestIdMiddleware } from '../middleware/requestId';
+
+/** Build an app whose request logs go to an in-memory buffer. */
+function buildApp(logBody = false) {
+  const lines: string[] = [];
+  const sink = new Writable({
+    write(chunk, _enc, cb) {
+      lines.push(...chunk.toString().split('\n').filter(Boolean));
+      cb();
+    },
+  });
+  const app = express();
+  app.use(requestIdMiddleware);
+  app.use(createRequestLogger(pino({ level: 'info', redact: redactOptions }, sink), logBody));
+  app.use(express.json());
+  app.post('/echo', (_req, res) => {
+    res.cookie('session', 'cookie-secret-value');
+    res.status(201).json({ ok: true });
+  });
+  app.get('/boom', (_req, res) => {
+    res.status(503).end();
+  });
+  return { app, lines };
+}
+
+describe('requestLogger (pino-http)', () => {
+  it('logs one JSON line with method, path, status, latency and request id', async () => {
+    const { app, lines } = buildApp();
+    await request(app).post('/echo?x=1').set('X-Request-Id', 'req-abc-123').send({}).expect(201);
+
+    expect(lines).to.have.length(1);
+    const entry = JSON.parse(lines[0]);
+    expect(entry.requestId).to.equal('req-abc-123');
+    expect(entry.req.id).to.equal('req-abc-123');
+    expect(entry.req.method).to.equal('POST');
+    expect(entry.path).to.equal('/echo');
+    expect(entry.res.statusCode).to.equal(201);
+    expect(entry.responseTime).to.be.a('number');
+    expect(entry.level).to.equal(30);
+  });
+
+  it('redacts auth headers, cookies, api keys and secret body fields', async () => {
+    const { app, lines } = buildApp(true);
+    await request(app)
+      .post('/echo')
+      .set('Authorization', 'Bearer super-secret-jwt')
+      .set('Cookie', 'session=cookie-secret-in')
+      .set('X-Api-Key', 'api-key-secret')
+      .send({ password: 'pw-secret', privateKey: 'pk-secret', amount: '5' })
+      .expect(201);
+
+    const raw = lines.join('\n');
+    for (const secret of [
+      'super-secret-jwt',
+      'cookie-secret-in',
+      'cookie-secret-value',
+      'api-key-secret',
+      'pw-secret',
+      'pk-secret',
+    ]) {
+      expect(raw).to.not.include(secret);
+    }
+    const entry = JSON.parse(lines[0]);
+    expect(entry.req.headers.authorization).to.equal('***REDACTED***');
+    expect(entry.req.headers.cookie).to.equal('***REDACTED***');
+    expect(entry.req.headers['x-api-key']).to.equal('***REDACTED***');
+    expect(entry.res.headers['set-cookie']).to.equal('***REDACTED***');
+    expect(entry.body.password).to.equal('***REDACTED***');
+    expect(entry.body.amount).to.equal('5');
+  });
+
+  it('logs 5xx responses at error level', async () => {
+    const { app, lines } = buildApp();
+    await request(app).get('/boom').expect(503);
+    expect(JSON.parse(lines[0]).level).to.equal(50);
+  });
+});

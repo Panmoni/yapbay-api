@@ -7,7 +7,6 @@ import compression from 'compression';
 import cors from 'cors';
 import express from 'express';
 import helmet from 'helmet';
-import morgan from 'morgan';
 import cron from 'node-cron';
 import pool, { warmPool } from './db';
 import { fetchSolanaEscrowBalance } from './jobs/fetchSolanaEscrowBalance';
@@ -17,7 +16,7 @@ import {
   type MultiNetworkEventListener,
   startMultiNetworkEventListener,
 } from './listener/multiNetworkEvents';
-import { logger } from './logger';
+import { logger, requestLogger } from './logger';
 import { metricsHandler, metricsMiddleware } from './metrics';
 import { globalErrorHandler } from './middleware/errorHandler';
 import { createHostAllowlist } from './middleware/hostAllowlist';
@@ -306,7 +305,9 @@ async function startServer(): Promise<void> {
   app.use(enforceHTTPS);
 
   // ── 9. Logging ─────────────────────────────────────────────────────────
-  app.use(morgan('dev'));
+  // One JSON line per request from pino-http (method, url, path, status,
+  // responseTime, requestId), redacted by the shared logger rules.
+  app.use(requestLogger);
 
   // ── 10. Compression ────────────────────────────────────────────────────
   app.use(

@@ -1,6 +1,10 @@
+/// <reference path="./express.d.ts" />
+// ts-node (mocha) compiles per file and misses the req.requestId augmentation without this.
+import { randomUUID } from 'node:crypto';
 import { trace } from '@opentelemetry/api';
-import type { NextFunction, Request, Response } from 'express';
-import pino from 'pino';
+import type { Request } from 'express';
+import pino, { type Logger } from 'pino';
+import { pinoHttp } from 'pino-http';
 import { env } from './config/env';
 
 /**
@@ -37,76 +41,85 @@ const traceMixin = () => {
   return { trace_id: ctx.traceId, span_id: ctx.spanId };
 };
 
+/**
+ * Redaction rules shared by app logs and request logs. Exported so tests can
+ * build a capturing logger with the exact production rules.
+ */
+export const redactOptions = {
+  paths: [
+    'req.headers.authorization',
+    'req.headers.cookie',
+    'req.headers["x-api-key"]',
+    'res.headers["set-cookie"]',
+    'headers.authorization',
+    'headers.cookie',
+    'headers["x-api-key"]',
+    'body.password',
+    'body.token',
+    'body.secret',
+    'body.private_key',
+    'body.privateKey',
+    'body.privateKeyHex',
+    'body.keypair',
+    'body.seed',
+    'body.mnemonic',
+    'body.jwk',
+    'body.jwt',
+    'body.apiKey',
+    'body.apiSecret',
+    '*.password',
+    '*.token',
+    '*.secret',
+    '*.private_key',
+    '*.privateKey',
+    '*.privateKeyHex',
+    '*.keypair',
+    '*.seed',
+    '*.mnemonic',
+    '*.jwk',
+    '*.apiKey',
+    '*.apiSecret',
+  ],
+  censor: '***REDACTED***',
+};
+
 export const logger = pino({
   level: isTest ? 'silent' : env.LOG_LEVEL,
   mixin: traceMixin,
-  redact: {
-    paths: [
-      'req.headers.authorization',
-      'req.headers.cookie',
-      'req.headers["x-api-key"]',
-      'headers.authorization',
-      'headers.cookie',
-      'headers["x-api-key"]',
-      'body.password',
-      'body.token',
-      'body.secret',
-      'body.private_key',
-      'body.privateKey',
-      'body.privateKeyHex',
-      'body.keypair',
-      'body.seed',
-      'body.mnemonic',
-      'body.jwk',
-      'body.jwt',
-      'body.apiKey',
-      'body.apiSecret',
-      '*.password',
-      '*.token',
-      '*.secret',
-      '*.private_key',
-      '*.privateKey',
-      '*.privateKeyHex',
-      '*.keypair',
-      '*.seed',
-      '*.mnemonic',
-      '*.jwk',
-      '*.apiKey',
-      '*.apiSecret',
-    ],
-    censor: '***REDACTED***',
-  },
+  redact: redactOptions,
   ...(transport && { transport }),
 });
 
 /**
- * Express middleware: logs method, path, status, and duration for every
- * request. Bodies are NOT logged by default (set LOG_BODY=1 in dev only).
+ * Build the request-logging middleware: one JSON line per request (method,
+ * url, path, status, responseTime in ms, requestId) via pino-http.
+ * `requestIdMiddleware` must run first so `req.requestId` is set. Header
+ * redaction comes from the base logger's `redact` rules. Bodies are NOT
+ * logged unless LOG_BODY=1 (dev only).
  */
-export const requestLogger = (req: Request, res: Response, next: NextFunction) => {
-  const start = Date.now();
-  res.on('finish', () => {
-    const duration = Date.now() - start;
-    const entry: Record<string, unknown> = {
-      method: req.method,
-      path: req.path,
-      status: res.statusCode,
-      durationMs: duration,
-      requestId: (req as Request & { requestId?: string }).requestId,
-    };
-    if (env.LOG_BODY) {
-      entry.body = req.body;
-    }
-    if (res.statusCode >= 500) {
-      logger.error(entry, 'request failed');
-    } else if (res.statusCode >= 400) {
-      logger.warn(entry, 'request');
-    } else {
-      logger.info(entry, 'request');
-    }
+export const createRequestLogger = (baseLogger: Logger, logBody = env.LOG_BODY) =>
+  pinoHttp({
+    logger: baseLogger,
+    genReqId: (req) => (req as Request).requestId ?? randomUUID(),
+    customProps: (req) => {
+      const r = req as Request;
+      const props: Record<string, unknown> = { requestId: r.requestId, path: r.path };
+      // customProps runs at request start and again on finish; the body is
+      // parsed only by the second call.
+      if (logBody && r.body !== undefined) {
+        props.body = r.body;
+      }
+      return props;
+    },
+    customLogLevel: (_req, res, err) => {
+      if (err || res.statusCode >= 500) {
+        return 'error';
+      }
+      return res.statusCode >= 400 ? 'warn' : 'info';
+    },
   });
-  next();
-};
+
+export const requestLogger = createRequestLogger(logger);
 
 /**
  * Log an error with a message. Kept API-compatible with the previous

@@ -1,5 +1,4 @@
 import express from 'express';
-import { requestLogger } from '../logger';
 import { requireAdmin, requireJWT } from '../middleware';
 import accountsRouter from './accounts';
 import adminRouter from './admin';
@@ -13,16 +12,6 @@ import tradesRouter from './trades';
 import transactionRouter from './transactions';
 
 const router = express.Router();
-
-// Logger must be first middleware to catch all requests
-router.use((req, res, next) => {
-  try {
-    requestLogger(req, res, next);
-  } catch (err) {
-    console.error('Logger failed:', err);
-    next();
-  }
-});
 
 // Mount public routes (no authentication required)
 router.use('/', publicRouter);

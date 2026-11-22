@@ -185,6 +185,21 @@ describe('idempotency middleware (integration)', function integration() {
     expect(state.executions).to.equal(2);
   });
 
+  it('caches a 2xx response with an undefined body (stored as JSON null)', async () => {
+    const state = freshState({ responseBody: undefined });
+    const app = createIdempotencyApp(state);
+    const key = randomUUID();
+
+    await request(app).post('/mutation').set('Idempotency-Key', key).send({ a: 1 });
+    const rows = await waitForStored(key);
+    expect(rows).to.have.lengthOf(1);
+
+    const second = await request(app).post('/mutation').set('Idempotency-Key', key).send({ a: 1 });
+    expect(second.status).to.equal(200);
+    expect(second.headers['idempotent-replayed']).to.equal('true');
+    expect(state.executions).to.equal(1);
+  });
+
   it('rejects malformed UUID keys with 400', async () => {
     const state = freshState();
     const app = createIdempotencyApp(state);

@@ -239,7 +239,9 @@ export function idempotency(options: IdempotencyOptions = {}) {
     // claim failed open and the request runs without idempotency.
     let claimedId: string | null = null;
     let captured: { body: unknown } | null = null;
-    let closed = false;
+    // `close` may already have fired upstream (e.g. during JWT key lookup);
+    // a listener added now would never see it.
+    let closed = res.destroyed;
     let finalized = false;
 
     const releasePlaceholder = (): void => {
@@ -485,10 +487,14 @@ export function idempotency(options: IdempotencyOptions = {}) {
 /** Purge expired idempotency rows. Intended to be called on an hourly cron. */
 export async function sweepExpiredIdempotencyRecords(): Promise<number> {
   const { query } = await import('../db');
-  const rows = await query('DELETE FROM idempotency_records WHERE expires_at < NOW() RETURNING 1');
+  const rows = (await query(
+    'DELETE FROM idempotency_records WHERE expires_at < NOW() RETURNING response_status IS NULL AS pending',
+  )) as { pending: boolean }[];
   const deleted = rows.length;
   if (deleted > 0) {
-    logger.info({ deleted }, 'idempotency sweep');
+    // Expired placeholders are orphans: their request crashed or lost its store.
+    const pending = rows.filter((r) => r.pending).length;
+    logger.info({ deleted, pending }, 'idempotency sweep');
   }
   return deleted;
 }

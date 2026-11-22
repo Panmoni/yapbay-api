@@ -33,7 +33,7 @@
     "fix": "ultracite fix",
     "test-events": "ts-node scripts/test-events.ts",
     "list-active-trades": "ts-node scripts/list-active-trades.ts",
-    "build-image": "podman build -f Containerfile -t localhost/yapbay-api:latest .",
+    "build-image": "podman build -f Containerfile --build-arg GIT_COMMIT_HASH=$(git rev-parse --short HEAD) --build-arg GIT_BRANCH=$(git rev-parse --abbrev-ref HEAD) -t localhost/yapbay-api:latest .",
     "deploy": "pnpm build && pnpm build-image && systemctl --user stop yapbay-api.service && systemctl --user start yapbay-api.service",
     "deploy:remote": "bash scripts/deploy-remote.sh",
     "logs": "journalctl --user -u yapbay-api.service -f",

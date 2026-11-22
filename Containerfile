@@ -3,7 +3,7 @@ FROM node:22-alpine AS builder
 
 # Install build dependencies and enable pnpm via corepack.
 # The "packageManager" field in package.json pins the exact pnpm version.
-RUN apk add --no-cache python3 make g++ git && \
+RUN apk add --no-cache python3 make g++ && \
     corepack enable && \
     corepack prepare pnpm@10.33.0 --activate
 

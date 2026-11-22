@@ -119,6 +119,16 @@ describe('hostAllowlist middleware', () => {
     expect(runWithHeaders(ALLOWED, {}, '/health').nextCalled).to.equal(true);
   });
 
+  it('accepts the trailing-dot FQDN form of a listed host', async () => {
+    await request(makeApp(ALLOWED)).get('/api/thing').set('Host', 'api.yapbay.com.').expect(200);
+  });
+
+  it('lets /metrics through for any Host (it has its own bearer check)', () => {
+    expect(runWithHeaders(ALLOWED, { host: '10.0.0.5:3011' }, '/metrics').nextCalled).to.equal(
+      true,
+    );
+  });
+
   it('does not exempt paths that merely start with "health"', async () => {
     await request(makeApp(ALLOWED)).get('/healthz').set('Host', 'evil.example.com').expect(400);
   });

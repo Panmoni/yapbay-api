@@ -79,10 +79,14 @@ describe('rateLimiting middleware', () => {
   });
 
   describe('limits and windows for each exported limiter', () => {
-    // The module is imported with NODE_ENV=test, so defaultRateLimit takes the
-    // sandbox config (5000/min). The production default is checked separately below.
+    // defaultRateLimit picks its config when the module loads: the sandbox
+    // config (5000/min) under NODE_ENV test or development, else 500/min.
+    // `pnpm test:unit` pins NODE_ENV=test; other runners may load .env first.
+    // The production config is also checked directly below.
+    const sandbox = ['test', 'development'].includes(process.env.NODE_ENV ?? '');
+    const defaultLimit = sandbox ? 5000 : 500;
     const cases: Array<{ name: string; limiter: Limiter; limit: number }> = [
-      { name: 'defaultRateLimit (sandbox config)', limiter: defaultRateLimit, limit: 5000 },
+      { name: 'defaultRateLimit', limiter: defaultRateLimit, limit: defaultLimit },
       { name: 'strictRateLimit', limiter: strictRateLimit, limit: 50 },
       { name: 'lenientRateLimit', limiter: lenientRateLimit, limit: 5000 },
       { name: 'suspiciousPatternRateLimit', limiter: suspiciousPatternRateLimit, limit: 20 },
@@ -116,7 +120,11 @@ describe('rateLimiting middleware', () => {
       try {
         limiter = rateLimit();
       } finally {
-        process.env.NODE_ENV = prevEnv;
+        if (prevEnv === undefined) {
+          delete process.env.NODE_ENV;
+        } else {
+          process.env.NODE_ENV = prevEnv;
+        }
       }
       const req = makeReq(nextIp());
       const atLimit = burst(limiter, req, 500);
@@ -130,7 +138,7 @@ describe('rateLimiting middleware', () => {
       const req = makeReq(nextIp());
       expect(call(limiter, req).nextCalled).to.equal(true);
       expect(call(limiter, req).res.statusCode).to.equal(429);
-      await new Promise((resolve) => setTimeout(resolve, 70));
+      await new Promise((resolve) => setTimeout(resolve, 200));
       expect(call(limiter, req).nextCalled).to.equal(true);
     });
   });

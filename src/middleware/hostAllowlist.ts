@@ -13,11 +13,13 @@ import { sendAppError } from '../utils/errorResponse';
  * that header is checked too.
  *
  * Configured by `ALLOWED_HOSTS`: a comma-separated list of hostnames, matched
- * case-insensitively with any port ignored (e.g. `api.yapbay.com,localhost`).
+ * case-insensitively with any port and one trailing dot ignored (e.g.
+ * `api.yapbay.com,localhost`). IPv6 literals need brackets (`[::1]`).
  * Unset or empty disables the check, and logs a warning in production.
  *
- * Health probes (`/health`, `/health/*`) always pass, so a container or load
- * balancer probe keeps working whatever Host it sends.
+ * Health probes (`/health`, `/health/*`) and `/metrics` always pass, so a
+ * container probe or metrics scraper keeps working whatever Host it sends.
+ * `/metrics` has its own bearer-token check and builds no URLs.
  */
 export function createHostAllowlist(
   allowedHostsEnv: string | undefined,
@@ -37,7 +39,7 @@ export function createHostAllowlist(
   }
 
   return (req: Request, res: Response, next: NextFunction): void => {
-    if (req.path === '/health' || req.path.startsWith('/health/')) {
+    if (req.path === '/health' || req.path.startsWith('/health/') || req.path === '/metrics') {
       next();
       return;
     }
@@ -67,12 +69,16 @@ export function createHostAllowlist(
   };
 }
 
-/** Lowercase a Host value and strip any port; keeps the brackets on an IPv6 literal. */
+/**
+ * Lowercase a Host value, strip any port and one trailing dot (the FQDN form
+ * `api.yapbay.com.`); keeps the brackets on an IPv6 literal.
+ */
 function normalizeHost(raw: string): string {
   const value = raw.trim().toLowerCase();
   if (value.startsWith('[')) {
     const end = value.indexOf(']');
     return end === -1 ? '' : value.slice(0, end + 1);
   }
-  return value.split(':')[0] ?? '';
+  const host = value.split(':')[0] ?? '';
+  return host.endsWith('.') ? host.slice(0, -1) : host;
 }

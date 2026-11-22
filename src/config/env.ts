@@ -79,6 +79,9 @@ const baseSchema = z
     // CORS
     CORS_ORIGINS: z.string().optional(),
 
+    // Host-header allowlist (src/middleware/hostAllowlist.ts); unset = disabled
+    ALLOWED_HOSTS: z.string().optional(),
+
     // Cloudflare ban (conditional)
     CF_BAN_ENABLED: boolFromString(false),
     CF_API_TOKEN: z.string().optional(),

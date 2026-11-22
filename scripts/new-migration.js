@@ -9,7 +9,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { findNameProblems, listMigrationFiles } = require('./lib/migrationNames');
 
-const description = process.argv.slice(2).join(' ').trim();
+// Whitespace collapsed so a newline in the argument cannot escape the header comment.
+const description = process.argv.slice(2).join(' ').replace(/\s+/g, ' ').trim();
 const slug = description
   .toLowerCase()
   .replace(/[^a-z0-9]+/g, '-')

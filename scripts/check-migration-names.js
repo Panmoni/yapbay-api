@@ -5,11 +5,15 @@
  *
  * Usage: node scripts/check-migration-names.js [migrations-dir]
  */
+const fs = require('node:fs');
 const { findNameProblems, listMigrationFiles } = require('./lib/migrationNames');
 
 const dir = process.argv[2] || 'migrations';
 const files = listMigrationFiles(dir);
 const { malformed, duplicates } = findNameProblems(files);
+// The runner skips dotfiles (its own rollback temp files), so a committed
+// dotfile .sql would never run; report it.
+malformed.push(...fs.readdirSync(dir).filter((f) => f.startsWith('.') && f.endsWith('.sql')));
 
 for (const name of malformed) {
   console.error(

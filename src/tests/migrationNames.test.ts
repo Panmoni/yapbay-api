@@ -84,6 +84,7 @@ describe('migration names', () => {
         '20261122-101500-.sql',
         '2026112-101500-short.sql',
         '039-2026-04-13-short-seq.sql',
+        '0040-2026-11-25-new-legacy.sql',
         'add-thing.sql',
       ]) {
         expect(names.parseMigrationName(bad), bad).to.equal(null);
@@ -117,6 +118,20 @@ describe('migration names', () => {
       expect(r.status).to.equal(1);
       expect(r.stderr).to.include('malformed migration name: add-thing.sql');
     });
+
+    it('fails on a new legacy file above the frozen set', () => {
+      const dir = track(fixtureDir(['0039-2026-11-12-a.sql', '0040-2026-11-25-b.sql']));
+      const r = runCheck(dir);
+      expect(r.status).to.equal(1);
+      expect(r.stderr).to.include('malformed migration name: 0040-2026-11-25-b.sql');
+    });
+
+    it('fails on a committed dotfile .sql the runner would skip', () => {
+      const dir = track(fixtureDir(['0001-2025-01-01-a.sql', '.hidden.sql']));
+      const r = runCheck(dir);
+      expect(r.status).to.equal(1);
+      expect(r.stderr).to.include('malformed migration name: .hidden.sql');
+    });
   });
 
   describe('migration:new generator', () => {
@@ -133,6 +148,18 @@ describe('migration names', () => {
       const body = fs.readFileSync(path.join(root, out), 'utf8');
       expect(body).to.include('-- Migration: Add Trade notes!');
       expect(body).to.include('Do not insert into the migrations table');
+    });
+
+    it('keeps a multi-line description inside the header comment', () => {
+      const root = track(fs.mkdtempSync(path.join(os.tmpdir(), 'yapbay-newmig-')));
+      fs.mkdirSync(path.join(root, 'migrations'));
+      const out = execFileSync('node', [newScript, 'foo\nDROP TABLE x;'], {
+        cwd: root,
+        encoding: 'utf8',
+      }).trim();
+      const body = fs.readFileSync(path.join(root, out), 'utf8');
+      expect(body).to.include('-- Migration: foo DROP TABLE x;');
+      expect(body.split('\n').filter((l) => l.includes('DROP'))).to.have.length(1);
     });
 
     it('refuses an empty description', () => {

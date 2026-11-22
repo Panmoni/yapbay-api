@@ -4,7 +4,7 @@
  * (scripts/check-migration-names.js).
  *
  * Two forms are accepted:
- *   legacy       NNNN-YYYY-MM-DD-description.sql   (0001 … 0038, frozen)
+ *   legacy       NNNN-YYYY-MM-DD-description.sql   (0000 … 0039, frozen)
  *   timestamped  YYYYMMDD-HHMMSS-description.sql   (UTC, every new migration)
  *
  * Order: every legacy file (by sequence number) runs before every timestamped
@@ -17,6 +17,10 @@ const path = require('node:path');
 // Legacy names keep the runner's original, permissive description match so
 // that no already-applied filename can become "malformed".
 const LEGACY_PATTERN = /^(\d{4})-\d{4}-\d{2}-\d{2}-.+\.sql$/;
+// The legacy set is frozen. A new NNNN- file would sort before every
+// timestamped file on a fresh DB but run after them on prod, so any sequence
+// number above this one is malformed.
+const LEGACY_MAX = '0039';
 const TIMESTAMP_PATTERN = /^(\d{8})-(\d{6})-([a-z0-9]+(?:-[a-z0-9]+)*)\.sql$/;
 
 function isValidUtcTimestamp(date, time) {
@@ -40,7 +44,7 @@ function isValidUtcTimestamp(date, time) {
 function parseMigrationName(name) {
   const legacy = LEGACY_PATTERN.exec(name);
   if (legacy) {
-    return { kind: 'legacy', key: legacy[1] };
+    return legacy[1] <= LEGACY_MAX ? { kind: 'legacy', key: legacy[1] } : null;
   }
   const stamped = TIMESTAMP_PATTERN.exec(name);
   if (stamped && isValidUtcTimestamp(stamped[1], stamped[2])) {
@@ -111,6 +115,7 @@ function listMigrationFiles(dir) {
 }
 
 module.exports = {
+  LEGACY_MAX,
   LEGACY_PATTERN,
   TIMESTAMP_PATTERN,
   parseMigrationName,

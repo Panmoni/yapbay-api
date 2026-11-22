@@ -20,9 +20,9 @@ pnpm migration:new add trade notes
 
 ### Legacy files
 
-Files `0001` … `0038` keep their original `NNNN-YYYY-MM-DD-short-description.sql`
+Files `0000` … `0039` keep their original `NNNN-YYYY-MM-DD-short-description.sql`
 names. Never rename them: the runner tracks applied migrations by filename and
-checksum. Do not add new files in this form.
+checksum. The set is frozen: CI rejects any `NNNN-` file numbered above `0039`.
 
 ### Rules
 - **Timestamp** is UTC (`YYYYMMDD-HHMMSS`); the generator writes it

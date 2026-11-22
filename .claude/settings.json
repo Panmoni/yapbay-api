@@ -56,7 +56,9 @@
       "Bash(pnpm lint:shell)",
       "Bash(GIT_SEQUENCE_EDITOR=\"sed -i -e '/^pick e4c402e/d' -e '/^pick d244f95/d'\" git rebase -i a933d0c)"
     ],
-    "additionalDirectories": ["/tmp"]
+    "additionalDirectories": [
+      "/tmp"
+    ]
   },
   "hooks": {
     "PreToolUse": [

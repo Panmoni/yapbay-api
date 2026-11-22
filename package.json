@@ -26,7 +26,6 @@
     "lint:fix": "biome check --write .",
     "lint:shell": "bash scripts/lint-shell.sh",
     "check:coercion": "bash scripts/check-amount-coercion.sh",
-    "check:migrations": "node scripts/check-migration-names.js",
     "hooks:install": "bash scripts/install-hooks.sh",
     "format": "biome format .",
     "format:write": "biome format --write .",
@@ -49,7 +48,6 @@
     "migrate:verify": "node scripts/migrate.js --verify-only",
     "migrate:rollback": "node scripts/migrate.js --rollback",
     "migrate:health": "node scripts/db/migration-health-check.js",
-    "migration:new": "node scripts/new-migration.js",
     "db:health": "node scripts/db/db-health-check.js",
     "db:health:verbose": "node scripts/db/db-health-check.js --verbose",
     "deploy:check": "node scripts/db/deployment-gate.js"

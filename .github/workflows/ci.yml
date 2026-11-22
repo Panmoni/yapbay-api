@@ -49,11 +49,6 @@ jobs:
       - name: Amount coercion guard
         run: pnpm run check:coercion
 
-      # Fails on a malformed migration filename, a duplicate legacy sequence
-      # number or a duplicate YYYYMMDD-HHMMSS timestamp.
-      - name: Migration name check
-        run: pnpm run check:migrations
-
       # Commit message lint on PRs: every commit in the PR range must match
       # Conventional Commits. Skipped on push-to-main since history there is
       # already protected by PR gate.

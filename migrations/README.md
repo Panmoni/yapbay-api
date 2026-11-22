@@ -4,33 +4,26 @@ This directory contains SQL migration files that modify the database schema.
 
 ## Naming Convention
 
-New migrations use a **UTC timestamp** prefix. Two branches written in parallel
-cannot pick the same name, unlike the old sequence numbers.
+Use **sequentially numbered** migration filenames in the format:
 
 ```
-YYYYMMDD-HHMMSS-short-description.sql
+NNNN-YYYY-MM-DD-short-description.sql
 ```
 
-Create one with the generator, from the repo root:
-
-```bash
-pnpm migration:new add trade notes
-# → migrations/20261122-143005-add-trade-notes.sql, with a header template
+### Examples
 ```
-
-### Legacy files
-
-Files `0001` … `0038` keep their original `NNNN-YYYY-MM-DD-short-description.sql`
-names. Never rename them: the runner tracks applied migrations by filename and
-checksum. Do not add new files in this form.
+0021-2025-04-29-add-missing-columns.sql
+0032-2026-04-06-remap-migration-versions.sql
+0033-2026-04-06-create-migrations-tracking-table.sql
+```
 
 ### Rules
-- **Timestamp** is UTC (`YYYYMMDD-HHMMSS`); the generator writes it
-- **Description** uses lowercase letters and digits separated by hyphens
-- **Order:** every legacy `NNNN-` file runs first, by number; then every
-  timestamped file runs, by timestamp
-- **CI** (`pnpm check:migrations`) fails on a malformed name, a duplicate
-  sequence number or a duplicate timestamp
+- **Sequential number** (4-digit, zero-padded) determines execution order
+- **Date** is the date the migration is created (ISO 8601: `YYYY-MM-DD`)
+- **Description** uses lowercase words separated by hyphens
+- To get the next number: find the highest existing number in `migrations/` and add 1
+- Files are applied in **lexicographic sort order**; the numeric prefix guarantees correct ordering
+- Never reuse or reassign a sequence number
 
 ## Migration Guidelines
 
@@ -57,7 +50,7 @@ The migration runner only executes SQL **above** the `-- DOWN` marker during nor
 To roll back:
 
 ```bash
-npm run migrate:rollback -- 20261122-143005-add-nickname.sql
+npm run migrate:rollback -- 0034-2026-04-07-add-nickname.sql
 ```
 
 ## Running Migrations

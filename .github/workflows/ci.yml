@@ -96,7 +96,7 @@ jobs:
         run: bash scripts/ci/check-required-checks.sh --offline
 
   # Fast pure tests that don't need a DB: property tests (decimalMath,
-  # safeJson) + OpenAPI contract test. Required.
+  # safeJson), unit tests (*.unit.test.ts) + OpenAPI contract test. Required.
   tests-fast:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -105,6 +105,8 @@ jobs:
       - uses: ./.github/actions/setup
       - name: Property tests
         run: pnpm test:property
+      - name: Unit tests
+        run: pnpm test:unit
       - name: OpenAPI contract test
         run: pnpm test:contract
 

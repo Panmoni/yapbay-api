@@ -7,6 +7,7 @@ import { validate } from '../../middleware/validate';
 import { validateResponse } from '../../middleware/validateResponse';
 import { adminLoginRequestSchema, adminLoginResponseSchema } from '../../schemas/admin';
 import { AppError } from '../../utils/appError';
+import { constantTimeEqual } from '../../utils/constantTimeEqual';
 import { sendAppError } from '../../utils/errorResponse';
 import { type CustomJwtPayload, signJwt } from '../../utils/jwtUtils';
 
@@ -38,7 +39,8 @@ router.post(
   withErrorHandling(
     handler(loginSchemas, async (req, res: Response): Promise<void> => {
       const { username, password } = req.body;
-      if (username !== process.env.ADMIN_USERNAME) {
+      const expectedUsername = process.env.ADMIN_USERNAME;
+      if (!(expectedUsername && constantTimeEqual(username, expectedUsername))) {
         sendAppError(req, res, new AppError(401, 'unauthorized', 'Invalid credentials'));
         return;
       }

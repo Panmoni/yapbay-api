@@ -12,6 +12,7 @@ import type { NextFunction, Request, Response } from 'express';
 import { Counter, collectDefaultMetrics, Gauge, Histogram, register } from 'prom-client';
 import { AppError } from './utils/appError';
 import { getBreakerStates } from './utils/circuitBreaker';
+import { constantTimeEqual } from './utils/constantTimeEqual';
 import { sendAppError } from './utils/errorResponse';
 
 collectDefaultMetrics({ prefix: 'yapbay_' });
@@ -100,7 +101,7 @@ export async function metricsHandler(req: Request, res: Response): Promise<void>
       return;
     }
     const header = req.header('authorization') ?? '';
-    if (header !== `Bearer ${token}`) {
+    if (!constantTimeEqual(header, `Bearer ${token}`)) {
       sendAppError(req, res, new AppError(401, 'unauthorized', 'Unauthorized'));
       return;
     }

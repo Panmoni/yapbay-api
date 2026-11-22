@@ -11,6 +11,7 @@
     "postinstall": "bash scripts/install-hooks.sh",
     "test": "mocha",
     "test:property": "mocha --no-config -r ts-node/register 'src/tests/**/*.property.test.ts'",
+    "test:unit": "NODE_ENV=test mocha --no-config -r ts-node/register 'src/tests/**/*.unit.test.ts'",
     "test:contract": "mocha --no-config -r ts-node/register 'src/tests/**/*.contract.test.ts'",
     "test:integration": "mocha --config .mocharc.integration.json",
     "test:blockchain": "mocha -r ts-node/register 'src/tests/blockchain.test.ts'",

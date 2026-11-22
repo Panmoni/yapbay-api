@@ -43,6 +43,8 @@ export const ERROR_CODES = [
   'network_unavailable',
   'prices_unavailable',
   'service_unavailable',
+  // appended after the original set (new codes go at the end)
+  'invalid_host', // 400 — Host / X-Forwarded-Host not in ALLOWED_HOSTS
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number];

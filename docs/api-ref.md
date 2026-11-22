@@ -465,6 +465,7 @@ existing codes never change meaning.
 | `internal_error` | 500 | Unexpected failure. The message is generic; internals are logged, never returned |
 | `response_validation_error` | 500 | The server's own response failed its schema |
 | `network_unavailable` / `prices_unavailable` / `service_unavailable` | 5xx | A dependency is down or not configured |
+| `invalid_host` | 400 | `Host` (or `X-Forwarded-Host`) is missing or not in the server's `ALLOWED_HOSTS` |
 
 Common HTTP Status Codes:
 - 200: Success

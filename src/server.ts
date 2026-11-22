@@ -20,6 +20,7 @@ import {
 import { logger } from './logger';
 import { metricsHandler, metricsMiddleware } from './metrics';
 import { globalErrorHandler } from './middleware/errorHandler';
+import { createHostAllowlist } from './middleware/hostAllowlist';
 import { enforceHTTPS } from './middleware/httpsEnforcement';
 import { sweepExpiredIdempotencyRecords } from './middleware/idempotency';
 import { defaultRateLimit, suspiciousPatternRateLimit } from './middleware/rateLimiting';
@@ -193,6 +194,9 @@ async function startServer(): Promise<void> {
 
   // ── 3. Request ID ──────────────────────────────────────────────────────
   app.use(requestIdMiddleware);
+
+  // ── 3b. Host-header allowlist (ALLOWED_HOSTS) ─────────────────────────
+  app.use(createHostAllowlist(process.env.ALLOWED_HOSTS));
 
   // ── 4. Server Timing ───────────────────────────────────────────────────
   app.use(serverTimingMiddleware);

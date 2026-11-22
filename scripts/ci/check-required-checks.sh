@@ -45,11 +45,13 @@ mapfile -t required < <(grep -vE '^[[:space:]]*(#|$)' "$LIST" | sed 's/[[:space:
 # --- Step 1: listed names exist as pull_request jobs ------------------------
 
 # `on:` may be a string, a list or a map; only workflows that run on
-# pull_request report checks a PR can be gated on.
+# pull_request report checks a PR can be gated on. Not checked: `paths:` or
+# `branches:` filters under pull_request, or a job-level `if:`, either of
+# which can stop a listed job from reporting on some PRs.
 PR_JOBS_EXPR='select(
-    (.on | tag) == "!!map" and (.on | has("pull_request"))
-    or (.on | tag) == "!!seq" and (.on | contains(["pull_request"]))
-    or .on == "pull_request"
+    ((.on | tag) == "!!map" and (.on | has("pull_request")))
+    or ((.on | tag) == "!!seq" and (.on | contains(["pull_request"])))
+    or (.on == "pull_request")
   ) | .jobs | to_entries | .[] | (.value.name // .key)'
 
 mapfile -t jobs < <(

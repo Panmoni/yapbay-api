@@ -108,8 +108,10 @@ jobs:
       - name: OpenAPI contract test
         run: pnpm test:contract
 
-  # Decides whether the Postgres jobs below run. Docs-only changes (`*.md`,
-  # LICENSE) skip them; anything else, or any doubt, runs them. Required:
+  # Decides whether the Postgres jobs below run. A docs-only PR (`*.md`,
+  # LICENSE) skips them; anything else, or any doubt, runs them. Push runs
+  # always run them: a push's diff covers only that push, not the branch, and
+  # its result shares a SHA with the PR run. Required:
   # if this job failed, its dependents would report "skipped", and a skipped
   # required check counts as passing.
   changes:
@@ -124,7 +126,7 @@ jobs:
       - name: Detect docs-only change
         id: detect
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: bash scripts/ci/changed-files.sh
 

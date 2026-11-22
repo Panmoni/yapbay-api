@@ -15,6 +15,7 @@ on:
     paths:
       - .github/workflows/**
       - .github/required-checks.txt
+      - scripts/ci/check-required-checks.sh
   workflow_dispatch:
 
 permissions:

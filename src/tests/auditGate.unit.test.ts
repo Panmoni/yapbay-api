@@ -1,5 +1,5 @@
 import { expect } from 'chai';
-import { type AuditReport, evaluateAudit, parseAllowlist } from './audit-gate';
+import { type AuditReport, evaluateAudit, parseAllowlist } from '../utils/auditGate';
 
 const TODAY = '2026-11-22';
 

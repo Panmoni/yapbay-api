@@ -10,7 +10,8 @@ into one PR per ecosystem; each major bump gets its own PR. Nothing auto-merges.
 
 ## Audit gate and accepted-risk allowlist
 
-Every audit layer below runs `pnpm run audit:gate` ([audit-gate.ts](audit-gate.ts)),
+Every audit layer below runs `pnpm run audit:gate` ([audit-gate.ts](audit-gate.ts), logic in
+[src/utils/auditGate.ts](../../src/utils/auditGate.ts)),
 not raw `pnpm audit`. The gate runs `pnpm audit --json` and fails on any advisory at
 or above the threshold (default `moderate`) that is not in
 [audit-allowlist.json](audit-allowlist.json).
@@ -35,7 +36,7 @@ Allowlist an advisory only when no fix exists (no patched version, no safe
   the entry is re-assessed: renewed with a new date and reason, or removed.
 - An entry that matches no current advisory prints a warning; remove it.
 
-Tests: `scripts/security/audit-gate.test.ts`, run by `pnpm test`.
+Tests: `src/tests/auditGate.unit.test.ts`, run by `pnpm test` and the CI coverage run.
 
 ## 1. Pre-push hook (local)
 

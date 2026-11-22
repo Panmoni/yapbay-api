@@ -10,7 +10,9 @@
 
 import type { NextFunction, Request, Response } from 'express';
 import { Counter, collectDefaultMetrics, Gauge, Histogram, register } from 'prom-client';
+import { AppError } from './utils/appError';
 import { getBreakerStates } from './utils/circuitBreaker';
+import { sendAppError } from './utils/errorResponse';
 
 collectDefaultMetrics({ prefix: 'yapbay_' });
 
@@ -90,12 +92,16 @@ export async function metricsHandler(req: Request, res: Response): Promise<void>
   if (process.env.NODE_ENV === 'production') {
     const token = process.env.METRICS_AUTH_TOKEN;
     if (!token) {
-      res.status(503).json({ error: 'metrics_not_configured' });
+      sendAppError(
+        req,
+        res,
+        new AppError(503, 'service_unavailable', 'Metrics are not configured'),
+      );
       return;
     }
     const header = req.header('authorization') ?? '';
     if (header !== `Bearer ${token}`) {
-      res.status(401).json({ error: 'unauthorized' });
+      sendAppError(req, res, new AppError(401, 'unauthorized', 'Unauthorized'));
       return;
     }
   }

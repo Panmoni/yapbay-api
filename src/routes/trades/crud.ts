@@ -15,7 +15,9 @@ import {
   tradeUpdateResponseSchema,
   updateTradeRequestSchema,
 } from '../../schemas/trades';
+import { AppError } from '../../utils/appError';
 import { isDevMode } from '../../utils/envConfig';
+import { sendAppError } from '../../utils/errorResponse';
 import { getWalletAddressFromJWT } from '../../utils/jwtUtils';
 import { handleConditionalRequest, sendNetworkResponse } from '../../utils/routeHelpers';
 import { validateTradeCreationBusiness, validateTradeUpdateBusiness } from './businessValidation';
@@ -167,7 +169,11 @@ router.get(
       const { limit, offset } = req.query;
 
       if (!jwtWalletAddress) {
-        res.status(404).json({ error: 'Wallet address not found in token' });
+        sendAppError(
+          req,
+          res,
+          new AppError(404, 'wallet_claim_missing', 'Wallet address not found in token'),
+        );
         return;
       }
       const result = await query(
@@ -271,10 +277,10 @@ router.put(
         if (result.length > 0) {
           res.json({ id: result[0].id });
         } else {
-          res.status(404).json({ error: 'Trade not found during update' });
+          sendAppError(req, res, new AppError(404, 'not_found', 'Trade not found during update'));
         }
       } else if (fiat_paid === undefined) {
-        res.status(400).json({ error: 'No fields provided for update' });
+        sendAppError(req, res, new AppError(400, 'missing_field', 'No fields provided for update'));
       } else {
         res.json({ id: Number(id) });
       }

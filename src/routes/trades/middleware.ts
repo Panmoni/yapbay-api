@@ -2,6 +2,8 @@ import type { NextFunction, Response } from 'express';
 import { query } from '../../db';
 import { logError } from '../../logger';
 import type { AuthenticatedRequest } from '../../middleware/auth';
+import { AppError } from '../../utils/appError';
+import { sendAppError } from '../../utils/errorResponse';
 import { getWalletAddressFromJWT } from '../../utils/jwtUtils';
 
 export const requireTradeParticipant = async (
@@ -14,7 +16,11 @@ export const requireTradeParticipant = async (
   const requesterWalletAddress = getWalletAddressFromJWT(req);
 
   if (!requesterWalletAddress) {
-    res.status(401).json({ error: 'Authentication required to access trade' });
+    sendAppError(
+      req,
+      res,
+      new AppError(401, 'unauthorized', 'Authentication required to access trade'),
+    );
     return;
   }
 
@@ -26,7 +32,7 @@ export const requireTradeParticipant = async (
     );
 
     if (tradeResult.length === 0) {
-      res.status(404).json({ error: 'Trade not found' });
+      sendAppError(req, res, new AppError(404, 'not_found', 'Trade not found'));
       return;
     }
 
@@ -47,7 +53,11 @@ export const requireTradeParticipant = async (
         `Trade ${id} has no valid participant account IDs.`,
         new Error('Missing participant account IDs in trade data'),
       );
-      res.status(500).json({ error: 'Internal server error processing trade participants' });
+      sendAppError(
+        req,
+        res,
+        new AppError(500, 'internal_error', 'Internal server error processing trade participants'),
+      );
       return;
     }
 
@@ -64,7 +74,11 @@ export const requireTradeParticipant = async (
 
     // Check if the requester is a participant
     if (!participantWallets.has(requesterWalletAddress.toLowerCase())) {
-      res.status(403).json({ error: 'Forbidden: You are not authorized to access this trade' });
+      sendAppError(
+        req,
+        res,
+        new AppError(403, 'forbidden', 'Forbidden: You are not authorized to access this trade'),
+      );
       return;
     }
 
@@ -73,7 +87,7 @@ export const requireTradeParticipant = async (
     next();
   } catch (err) {
     logError(`Error checking trade participation for trade ${id}`, err as Error);
-    res.status(500).json({ error: (err as Error).message });
+    sendAppError(req, res, new AppError(500, 'internal_error', 'Internal server error'));
   }
 };
 
@@ -87,7 +101,7 @@ export const requireTradeParticipantForUpdate = async (
   const jwtWalletAddress = getWalletAddressFromJWT(req);
 
   if (!jwtWalletAddress) {
-    res.status(403).json({ error: 'No wallet address in token' });
+    sendAppError(req, res, new AppError(403, 'wallet_claim_missing', 'No wallet address in token'));
     return;
   }
 
@@ -97,7 +111,7 @@ export const requireTradeParticipantForUpdate = async (
       networkId,
     ]);
     if (trade.length === 0) {
-      res.status(404).json({ error: 'Trade not found' });
+      sendAppError(req, res, new AppError(404, 'not_found', 'Trade not found'));
       return;
     }
 
@@ -115,7 +129,11 @@ export const requireTradeParticipantForUpdate = async (
         buyerWallet[0].wallet_address.toLowerCase() === jwtWalletAddress.toLowerCase());
 
     if (!isParticipant) {
-      res.status(403).json({ error: 'Unauthorized: Only trade participants can update' });
+      sendAppError(
+        req,
+        res,
+        new AppError(403, 'forbidden', 'Unauthorized: Only trade participants can update'),
+      );
       return;
     }
 
@@ -123,6 +141,6 @@ export const requireTradeParticipantForUpdate = async (
     next();
   } catch (err) {
     logError(`Error checking trade update permissions for trade ${id}`, err as Error);
-    res.status(500).json({ error: (err as Error).message });
+    sendAppError(req, res, new AppError(500, 'internal_error', 'Internal server error'));
   }
 };

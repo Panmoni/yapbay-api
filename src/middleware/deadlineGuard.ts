@@ -1,5 +1,7 @@
 import type { NextFunction, Request, Response } from 'express';
 import { query } from '../db';
+import { AppError } from '../utils/appError';
+import { sendAppError } from '../utils/errorResponse';
 
 // States where a trade should not be cancelled, regardless of deadline
 const UNCANCELABLE_STATES = ['FIAT_PAID', 'RELEASED', 'DISPUTED', 'RESOLVED'];
@@ -17,7 +19,7 @@ export function deadlineGuard(deadlineField: string, errorMsg: string) {
       [id],
     );
     if (result.length === 0) {
-      res.status(404).json({ error: 'Trade not found' });
+      sendAppError(req, res, new AppError(404, 'not_found', 'Trade not found'));
       return;
     }
 
@@ -27,16 +29,19 @@ export function deadlineGuard(deadlineField: string, errorMsg: string) {
       UNCANCELABLE_STATES.includes(trade.leg1_state) ||
       UNCANCELABLE_STATES.includes(trade.leg2_state)
     ) {
-      res.status(400).json({
-        error: 'Trade cannot be cancelled',
-        detail: `Trade is in state leg1=${trade.leg1_state}, leg2=${trade.leg2_state} which prevents cancellation`,
-      });
+      sendAppError(
+        req,
+        res,
+        new AppError(400, 'trade_not_cancellable', 'Trade cannot be cancelled', {
+          reason: `Trade is in state leg1=${trade.leg1_state}, leg2=${trade.leg2_state} which prevents cancellation`,
+        }),
+      );
       return;
     }
 
     const dl = trade[deadlineField] as Date | string;
     if (dl && new Date() > new Date(dl)) {
-      res.status(400).json({ error: errorMsg });
+      sendAppError(req, res, new AppError(400, 'trade_not_cancellable', errorMsg));
       return;
     }
     next();

@@ -12,6 +12,8 @@ import {
   listOffersResponseSchema,
   offerIdParamsSchema,
 } from '../../schemas/offers';
+import { AppError } from '../../utils/appError';
+import { sendAppError } from '../../utils/errorResponse';
 import { getWalletAddressFromJWT } from '../../utils/jwtUtils';
 import { sendNetworkResponse } from '../../utils/routeHelpers';
 
@@ -40,12 +42,13 @@ router.get(
         networkId,
       ]);
       if (result.length === 0) {
-        res.status(404).json({ error: 'Offer not found' });
+        sendAppError(req, res, new AppError(404, 'not_found', 'Offer not found'));
         return;
       }
       sendNetworkResponse(res, result[0], req.network!.name, 'offer');
     } catch (err) {
-      res.status(500).json({ error: (err as Error).message });
+      logError('[GET /offers/:id] Error fetching offer', err as Error);
+      sendAppError(req, res, new AppError(500, 'internal_error', 'Internal server error'));
     }
   }),
 );
@@ -89,7 +92,7 @@ router.get(
       sendNetworkResponse(res, result, req.network!.name, 'offers');
     } catch (err) {
       logError('[GET /offers] Error fetching offers', err as Error);
-      res.status(500).json({ error: (err as Error).message });
+      sendAppError(req, res, new AppError(500, 'internal_error', 'Internal server error'));
     }
   }),
 );

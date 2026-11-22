@@ -9,6 +9,8 @@
 
 import type { NextFunction, Response } from 'express';
 import type { AuthenticatedRequest } from '../../middleware/auth';
+import { AppError } from '../../utils/appError';
+import { sendAppError } from '../../utils/errorResponse';
 import { getWalletAddressFromJWT } from '../../utils/jwtUtils';
 
 /**
@@ -23,12 +25,16 @@ export const validateEscrowRecordBusiness = (
   const jwtWalletAddress = getWalletAddressFromJWT(req);
 
   if (!jwtWalletAddress) {
-    res.status(403).json({ error: 'No wallet address in token' });
+    sendAppError(req, res, new AppError(403, 'wallet_claim_missing', 'No wallet address in token'));
     return;
   }
 
   if (!seller || jwtWalletAddress.toLowerCase() !== seller.toLowerCase()) {
-    res.status(403).json({ error: 'Seller must match authenticated user and be provided' });
+    sendAppError(
+      req,
+      res,
+      new AppError(403, 'forbidden', 'Seller must match authenticated user and be provided'),
+    );
     return;
   }
 
@@ -46,7 +52,7 @@ export const validateEscrowAccess = (
   const jwtWalletAddress = getWalletAddressFromJWT(req);
 
   if (!jwtWalletAddress) {
-    res.status(401).json({ error: 'Authentication required' });
+    sendAppError(req, res, new AppError(401, 'unauthorized', 'Authentication required'));
     return;
   }
 

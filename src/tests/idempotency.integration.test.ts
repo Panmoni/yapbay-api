@@ -85,7 +85,7 @@ describe('idempotency middleware (integration)', function integration() {
       .send({ amount: '2' });
 
     expect(second.status).to.equal(409);
-    expect(second.body.error).to.equal('idempotency_key_conflict');
+    expect(second.body.error.code).to.equal('idempotency_key_conflict');
     expect(state.executions).to.equal(1);
   });
 
@@ -152,7 +152,7 @@ describe('idempotency middleware (integration)', function integration() {
     const res = await request(app).post('/mutation').set('Idempotency-Key', 'not-a-uuid').send({});
 
     expect(res.status).to.equal(400);
-    expect(res.body.error).to.equal('invalid_idempotency_key');
+    expect(res.body.error.code).to.equal('invalid_idempotency_key');
     expect(state.executions).to.equal(0);
   });
 

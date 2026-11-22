@@ -11,6 +11,8 @@ import {
 } from '../../schemas/admin';
 import { getAllNetworksDeadlineStats, getDeadlineStats } from '../../services/deadlineService';
 import { NetworkService } from '../../services/networkService';
+import { AppError } from '../../utils/appError';
+import { sendAppError } from '../../utils/errorResponse';
 
 const router = express.Router();
 
@@ -22,7 +24,7 @@ router.get(
   validate({ query: deadlineStatsQuerySchema }),
   validateResponse(deadlineStatsAllResponseSchema),
   withErrorHandling(
-    handler(allStatsSchemas, async (_req, res: Response) => {
+    handler(allStatsSchemas, async (req, res: Response) => {
       try {
         const allStats = await getAllNetworksDeadlineStats();
 
@@ -33,10 +35,11 @@ router.get(
         });
       } catch (error) {
         console.error('Error fetching deadline stats:', error);
-        res.status(500).json({
-          success: false,
-          error: 'Failed to fetch deadline statistics',
-        });
+        sendAppError(
+          req,
+          res,
+          new AppError(500, 'internal_error', 'Failed to fetch deadline statistics'),
+        );
       }
     }),
   ),
@@ -56,10 +59,7 @@ router.get(
 
         const network = await NetworkService.getNetworkById(networkId);
         if (!network) {
-          res.status(404).json({
-            success: false,
-            error: 'Network not found',
-          });
+          sendAppError(req, res, new AppError(404, 'not_found', 'Network not found'));
           return;
         }
 
@@ -76,10 +76,11 @@ router.get(
         });
       } catch (error) {
         console.error('Error fetching network deadline stats:', error);
-        res.status(500).json({
-          success: false,
-          error: 'Failed to fetch network deadline statistics',
-        });
+        sendAppError(
+          req,
+          res,
+          new AppError(500, 'internal_error', 'Failed to fetch network deadline statistics'),
+        );
       }
     }),
   ),

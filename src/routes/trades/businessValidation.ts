@@ -12,6 +12,8 @@
 import type { NextFunction, Response } from 'express';
 import { decimalMath, query } from '../../db';
 import type { AuthenticatedRequest } from '../../middleware/auth';
+import { AppError } from '../../utils/appError';
+import { sendAppError } from '../../utils/errorResponse';
 import { getWalletAddressFromJWT } from '../../utils/jwtUtils';
 import { VALID_LEG_TRANSITIONS, VALID_OVERALL_TRANSITIONS } from '../../utils/stateTransitions';
 
@@ -30,7 +32,7 @@ export const validateTradeCreationBusiness = async (
   const jwtWalletAddress = getWalletAddressFromJWT(req);
 
   if (!jwtWalletAddress) {
-    res.status(403).json({ error: 'No wallet address in token' });
+    sendAppError(req, res, new AppError(403, 'wallet_claim_missing', 'No wallet address in token'));
     return;
   }
 
@@ -41,7 +43,7 @@ export const validateTradeCreationBusiness = async (
       networkId,
     ]);
     if (leg1Offer.length === 0) {
-      res.status(404).json({ error: 'Leg 1 offer not found' });
+      sendAppError(req, res, new AppError(404, 'not_found', 'Leg 1 offer not found'));
       return;
     }
 
@@ -49,18 +51,26 @@ export const validateTradeCreationBusiness = async (
     const offerMinAmount = String(leg1Offer[0].min_amount);
 
     if (decimalMath.compare(totalAvailable, offerMinAmount) < 0) {
-      res.status(400).json({ error: 'Offer no longer available' });
+      sendAppError(req, res, new AppError(400, 'offer_unavailable', 'Offer no longer available'));
       return;
     }
 
     // Validate crypto amount if provided (already a string from Zod)
     if (leg1_crypto_amount !== undefined) {
       if (decimalMath.compare(leg1_crypto_amount, offerMinAmount) < 0) {
-        res.status(400).json({ error: 'Trade amount below minimum offer amount' });
+        sendAppError(
+          req,
+          res,
+          new AppError(400, 'invalid_amount', 'Trade amount below minimum offer amount'),
+        );
         return;
       }
       if (decimalMath.compare(leg1_crypto_amount, totalAvailable) > 0) {
-        res.status(400).json({ error: 'Trade amount exceeds available amount' });
+        sendAppError(
+          req,
+          res,
+          new AppError(400, 'invalid_amount', 'Trade amount exceeds available amount'),
+        );
         return;
       }
     }
@@ -70,7 +80,7 @@ export const validateTradeCreationBusiness = async (
       jwtWalletAddress,
     ]);
     if (buyerAccount.length === 0) {
-      res.status(403).json({ error: 'Buyer account not found' });
+      sendAppError(req, res, new AppError(403, 'forbidden', 'Buyer account not found'));
       return;
     }
 
@@ -82,7 +92,11 @@ export const validateTradeCreationBusiness = async (
       creatorAccount.length > 0 &&
       creatorAccount[0].wallet_address.toLowerCase() === jwtWalletAddress.toLowerCase()
     ) {
-      res.status(400).json({ error: 'Cannot create a trade with your own offer' });
+      sendAppError(
+        req,
+        res,
+        new AppError(400, 'self_trade', 'Cannot create a trade with your own offer'),
+      );
       return;
     }
 
@@ -93,7 +107,7 @@ export const validateTradeCreationBusiness = async (
 
     next();
   } catch {
-    res.status(500).json({ error: 'Error validating trade creation' });
+    sendAppError(req, res, new AppError(500, 'internal_error', 'Error validating trade creation'));
   }
 };
 
@@ -117,7 +131,7 @@ export const validateTradeUpdateBusiness = async (
         [id],
       );
       if (tradeResult.length === 0) {
-        res.status(404).json({ error: 'Trade not found' });
+        sendAppError(req, res, new AppError(404, 'not_found', 'Trade not found'));
         return;
       }
 
@@ -127,10 +141,16 @@ export const validateTradeUpdateBusiness = async (
         const currentLegState = currentTrade.leg1_state;
         const allowed = VALID_LEG_TRANSITIONS[currentLegState] || [];
         if (!allowed.includes(leg1_state)) {
-          res.status(400).json({
-            error: `Invalid state transition: ${currentLegState} -> ${leg1_state}`,
-            allowedTransitions: allowed,
-          });
+          sendAppError(
+            req,
+            res,
+            new AppError(
+              400,
+              'invalid_state_transition',
+              `Invalid state transition: ${currentLegState} -> ${leg1_state}`,
+              { allowedTransitions: allowed },
+            ),
+          );
           return;
         }
       }
@@ -139,15 +159,25 @@ export const validateTradeUpdateBusiness = async (
         const currentOverall = currentTrade.overall_status;
         const allowed = VALID_OVERALL_TRANSITIONS[currentOverall] || [];
         if (!allowed.includes(overall_status)) {
-          res.status(400).json({
-            error: `Invalid status transition: ${currentOverall} -> ${overall_status}`,
-            allowedTransitions: allowed,
-          });
+          sendAppError(
+            req,
+            res,
+            new AppError(
+              400,
+              'invalid_state_transition',
+              `Invalid status transition: ${currentOverall} -> ${overall_status}`,
+              { allowedTransitions: allowed },
+            ),
+          );
           return;
         }
       }
     } catch {
-      res.status(500).json({ error: 'Error validating trade state transition' });
+      sendAppError(
+        req,
+        res,
+        new AppError(500, 'internal_error', 'Error validating trade state transition'),
+      );
       return;
     }
   }

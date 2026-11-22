@@ -8,6 +8,8 @@ import {
   type NetworkRequest,
   NetworkType,
 } from '../types/networks';
+import { AppError } from '../utils/appError';
+import { sendAppError } from '../utils/errorResponse';
 
 // Extend Request interface to include network context and request ID
 declare global {
@@ -43,33 +45,29 @@ export async function requireNetwork(
     next();
   } catch (error) {
     if (error instanceof InvalidNetworkError) {
-      res.status(400).json({
-        error: 'Invalid network specified',
-        message: error.message,
-        validNetworks: getValidNetworks(),
-      });
+      sendAppError(
+        req,
+        res,
+        new AppError(400, 'invalid_network', 'Invalid network specified', {
+          validNetworks: getValidNetworks(),
+        }),
+      );
       return;
     }
 
     if (error instanceof NetworkInactiveError) {
-      res.status(503).json({
-        error: 'Network unavailable',
-        message: error.message,
-      });
+      sendAppError(req, res, new AppError(503, 'network_unavailable', 'Network unavailable'));
       return;
     }
 
     if (error instanceof NetworkNotFoundError) {
-      res.status(404).json({
-        error: 'Network not found',
-        message: error.message,
-      });
+      sendAppError(req, res, new AppError(404, 'not_found', 'Network not found'));
       return;
     }
 
     // Unexpected error
     console.error('Network middleware error:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    sendAppError(req, res, new AppError(500, 'internal_error', 'Internal server error'));
   }
 }
 
@@ -98,11 +96,11 @@ export async function optionalNetwork(
         next();
       } catch (defaultError) {
         console.error('Failed to get default network:', defaultError);
-        res.status(500).json({ error: 'Network configuration error' });
+        sendAppError(req, res, new AppError(500, 'internal_error', 'Network configuration error'));
       }
     } else {
       console.error('Network middleware error:', error);
-      res.status(500).json({ error: 'Internal server error' });
+      sendAppError(req, res, new AppError(500, 'internal_error', 'Internal server error'));
     }
   }
 }
@@ -120,21 +118,28 @@ export async function requireNetworkAdmin(
     const networkName = req.headers['x-network-name'] as string;
 
     if (!networkName) {
-      res.status(400).json({
-        error: 'Network required',
-        message: 'X-Network-Name header is required for admin operations',
-        validNetworks: getValidNetworks(),
-      });
+      sendAppError(
+        req,
+        res,
+        new AppError(
+          400,
+          'invalid_network',
+          'X-Network-Name header is required for admin operations',
+          { validNetworks: getValidNetworks() },
+        ),
+      );
       return;
     }
 
     const network = await NetworkService.getNetworkByName(networkName);
     if (!network) {
-      res.status(400).json({
-        error: 'Invalid network',
-        message: `Network '${networkName}' not found`,
-        validNetworks: getValidNetworks(),
-      });
+      sendAppError(
+        req,
+        res,
+        new AppError(400, 'invalid_network', `Network '${networkName}' not found`, {
+          validNetworks: getValidNetworks(),
+        }),
+      );
       return;
     }
 
@@ -144,7 +149,7 @@ export async function requireNetworkAdmin(
     next();
   } catch (error) {
     console.error('Admin network middleware error:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    sendAppError(req, res, new AppError(500, 'internal_error', 'Internal server error'));
   }
 }
 
@@ -161,19 +166,21 @@ export async function validateNetworkParam(
     const networkId = Number.parseInt(String(req.params.networkId), 10);
 
     if (Number.isNaN(networkId)) {
-      res.status(400).json({
-        error: 'Invalid network ID',
-        message: 'Network ID must be a valid number',
-      });
+      sendAppError(
+        req,
+        res,
+        new AppError(400, 'invalid_network', 'Network ID must be a valid number'),
+      );
       return;
     }
 
     const network = await NetworkService.getNetworkById(networkId);
     if (!network) {
-      res.status(404).json({
-        error: 'Network not found',
-        message: `Network with ID ${networkId} not found`,
-      });
+      sendAppError(
+        req,
+        res,
+        new AppError(404, 'not_found', `Network with ID ${networkId} not found`),
+      );
       return;
     }
 
@@ -182,7 +189,7 @@ export async function validateNetworkParam(
     next();
   } catch (error) {
     console.error('Network param validation error:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    sendAppError(req, res, new AppError(500, 'internal_error', 'Internal server error'));
   }
 }
 

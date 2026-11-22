@@ -15,6 +15,8 @@ import {
   emptyBodyQuery,
   updateAccountRequestSchema,
 } from '../../schemas/accounts';
+import { AppError } from '../../utils/appError';
+import { sendAppError } from '../../utils/errorResponse';
 import { getWalletAddressFromJWT } from '../../utils/jwtUtils';
 import { validateAccountCreationBusiness } from './businessValidation';
 
@@ -56,7 +58,11 @@ router.get(
     handler(meSchemas, async (req, res: Response): Promise<void> => {
       const walletAddress = getWalletAddressFromJWT(req);
       if (!walletAddress) {
-        res.status(404).json({ error: 'Wallet address not found in token' });
+        sendAppError(
+          req,
+          res,
+          new AppError(404, 'wallet_claim_missing', 'Wallet address not found in token'),
+        );
         return;
       }
       const result = await query('SELECT * FROM accounts WHERE LOWER(wallet_address) = LOWER($1)', [
@@ -64,10 +70,13 @@ router.get(
       ]);
       if (result.length === 0) {
         console.error('No account found for wallet:', walletAddress);
-        res.status(404).json({
-          error: 'Account not found',
-          detail: `No account registered for wallet ${walletAddress}`,
-        });
+        sendAppError(
+          req,
+          res,
+          new AppError(404, 'not_found', 'Account not found', {
+            reason: `No account registered for wallet ${walletAddress}`,
+          }),
+        );
         return;
       }
       res.json(result[0]);
@@ -93,7 +102,7 @@ router.get(
           [id],
         );
         if (result.length === 0) {
-          res.status(404).json({ error: 'Account not found' });
+          sendAppError(req, res, new AppError(404, 'not_found', 'Account not found'));
           return;
         }
         const accountData = result[0];
@@ -123,7 +132,7 @@ router.get(
         }
       } catch (err) {
         logError(`Error fetching account ${id}`, err as Error);
-        res.status(500).json({ error: (err as Error).message });
+        sendAppError(req, res, new AppError(500, 'internal_error', 'Internal server error'));
       }
     }),
   ),
@@ -184,12 +193,13 @@ router.put(
           ],
         );
         if (result.length === 0) {
-          res.status(404).json({ error: 'Account not found' });
+          sendAppError(req, res, new AppError(404, 'not_found', 'Account not found'));
           return;
         }
         res.json({ id: result[0].id });
       } catch (err) {
-        res.status(500).json({ error: (err as Error).message });
+        logError('Account update failed', err as Error);
+        sendAppError(req, res, new AppError(500, 'internal_error', 'Internal server error'));
       }
     }),
   ),

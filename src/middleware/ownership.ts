@@ -1,6 +1,8 @@
 import type { NextFunction, Response } from 'express';
 import { query } from '../db';
 import { logError } from '../logger';
+import { AppError } from '../utils/appError';
+import { sendAppError } from '../utils/errorResponse';
 import { getWalletAddressFromJWT } from '../utils/jwtUtils';
 import type { AuthenticatedRequest } from './auth';
 
@@ -10,7 +12,15 @@ export const restrictToOwner = (resourceType: 'account' | 'offer', resourceKey: 
     const walletAddress = getWalletAddressFromJWT(req);
     if (!walletAddress) {
       console.error('[restrictToOwner] Failed to get wallet address from JWT for ownership check.');
-      res.status(403).json({ error: 'No wallet address could be extracted from token' });
+      sendAppError(
+        req,
+        res,
+        new AppError(
+          403,
+          'wallet_claim_missing',
+          'No wallet address could be extracted from token',
+        ),
+      );
       return;
     }
     const resourceId = req.params.id || req.body[resourceKey];
@@ -31,7 +41,7 @@ export const restrictToOwner = (resourceType: 'account' | 'offer', resourceKey: 
       }
 
       if (result.length === 0) {
-        res.status(404).json({ error: `${resourceType} not found` });
+        sendAppError(req, res, new AppError(404, 'not_found', `${resourceType} not found`));
         return;
       }
       const ownerField =
@@ -43,29 +53,47 @@ export const restrictToOwner = (resourceType: 'account' | 'offer', resourceKey: 
           ownerField,
         ]);
         if (accountCheck.length === 0) {
-          res.status(404).json({ error: `Creator account for ${resourceType} not found` });
+          sendAppError(
+            req,
+            res,
+            new AppError(404, 'not_found', `Creator account for ${resourceType} not found`),
+          );
           return;
         }
         const raw = accountCheck[0].wallet_address;
         if (typeof raw !== 'string' || raw === '') {
           // Schema drift or soft-deleted account — fail loudly rather than
           // crashing on .toLowerCase(). 404 is the closest HTTP contract.
-          res.status(404).json({ error: 'Creator account wallet_address missing' });
+          sendAppError(
+            req,
+            res,
+            new AppError(404, 'not_found', 'Creator account wallet_address missing'),
+          );
           return;
         }
         ownerWalletAddress = raw;
       } else {
         if (typeof ownerField !== 'string' || ownerField === '') {
-          res.status(404).json({ error: `${resourceType} has no wallet_address` });
+          sendAppError(
+            req,
+            res,
+            new AppError(404, 'not_found', `${resourceType} has no wallet_address`),
+          );
           return;
         }
         ownerWalletAddress = ownerField;
       }
 
       if (ownerWalletAddress.toLowerCase() !== walletAddress.toLowerCase()) {
-        res.status(403).json({
-          error: `Unauthorized: You can only manage your own ${resourceType}s`,
-        });
+        sendAppError(
+          req,
+          res,
+          new AppError(
+            403,
+            'forbidden',
+            `Unauthorized: You can only manage your own ${resourceType}s`,
+          ),
+        );
         return;
       }
       next();
@@ -74,7 +102,7 @@ export const restrictToOwner = (resourceType: 'account' | 'offer', resourceKey: 
         `[restrictToOwner] Error checking ownership for ${resourceType} ${resourceId}`,
         err as Error,
       );
-      res.status(500).json({ error: (err as Error).message });
+      sendAppError(req, res, new AppError(500, 'internal_error', 'Internal server error'));
     }
   };
 };

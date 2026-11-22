@@ -10,6 +10,8 @@
 
 import type { NextFunction, Response } from 'express';
 import type { AuthenticatedRequest } from '../../middleware/auth';
+import { AppError } from '../../utils/appError';
+import { sendAppError } from '../../utils/errorResponse';
 import { getWalletAddressFromJWT } from '../../utils/jwtUtils';
 
 /**
@@ -27,12 +29,16 @@ export const validateAccountCreationBusiness = (
 
   const jwtWalletAddress = getWalletAddressFromJWT(req);
   if (!jwtWalletAddress) {
-    res.status(403).json({ error: 'No wallet address in token' });
+    sendAppError(req, res, new AppError(403, 'wallet_claim_missing', 'No wallet address in token'));
     return;
   }
 
   if (wallet_address.toLowerCase() !== jwtWalletAddress.toLowerCase()) {
-    res.status(403).json({ error: 'Wallet address must match authenticated user' });
+    sendAppError(
+      req,
+      res,
+      new AppError(403, 'forbidden', 'Wallet address must match authenticated user'),
+    );
     return;
   }
 

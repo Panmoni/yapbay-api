@@ -5,6 +5,8 @@ import { handler } from '../../middleware/typedHandler';
 import { validate } from '../../middleware/validate';
 import { validateResponse } from '../../middleware/validateResponse';
 import { adminEscrowParamsSchema, adminEscrowResponseSchema } from '../../schemas/admin';
+import { AppError } from '../../utils/appError';
+import { sendAppError } from '../../utils/errorResponse';
 
 const router = express.Router();
 
@@ -20,7 +22,7 @@ router.get(
       const { trade_id } = req.params;
       const result = await query('SELECT * FROM escrows WHERE trade_id = $1', [trade_id]);
       if (result.length === 0) {
-        res.status(404).json({ error: 'Escrow not found' });
+        sendAppError(req, res, new AppError(404, 'not_found', 'Escrow not found'));
         return;
       }
       res.json(result[0]);

@@ -29,6 +29,8 @@ import type { NextFunction, Response } from 'express';
 import { withTransaction } from '../db';
 import { logError, logger } from '../logger';
 import { idempotencyCacheHits } from '../metrics';
+import { AppError } from '../utils/appError';
+import { sendAppError } from '../utils/errorResponse';
 import type { AuthenticatedRequest } from './auth';
 
 const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -94,10 +96,15 @@ export function idempotency(options: IdempotencyOptions = {}) {
 
     if (!rawKey) {
       if (options.required) {
-        res.status(400).json({
-          error: 'missing_idempotency_key',
-          message: 'This endpoint requires an Idempotency-Key header (UUID v4).',
-        });
+        sendAppError(
+          req,
+          res,
+          new AppError(
+            400,
+            'missing_idempotency_key',
+            'This endpoint requires an Idempotency-Key header (UUID v4).',
+          ),
+        );
         return;
       }
       next();
@@ -108,10 +115,11 @@ export function idempotency(options: IdempotencyOptions = {}) {
     // so key equality survives client casing differences.
     const key = rawKey.toLowerCase();
     if (!UUID_V4_RE.test(key)) {
-      res.status(400).json({
-        error: 'invalid_idempotency_key',
-        message: 'Idempotency-Key must be a UUID v4.',
-      });
+      sendAppError(
+        req,
+        res,
+        new AppError(400, 'invalid_idempotency_key', 'Idempotency-Key must be a UUID v4.'),
+      );
       return;
     }
 
@@ -149,10 +157,15 @@ export function idempotency(options: IdempotencyOptions = {}) {
       const c = cached as CachedRecord;
       if (c.request_hash !== requestHash) {
         idempotencyCacheHits.inc({ outcome: 'conflict' });
-        res.status(409).json({
-          error: 'idempotency_key_conflict',
-          message: 'This Idempotency-Key was previously used with a different request body.',
-        });
+        sendAppError(
+          req,
+          res,
+          new AppError(
+            409,
+            'idempotency_key_conflict',
+            'This Idempotency-Key was previously used with a different request body.',
+          ),
+        );
         return;
       }
       idempotencyCacheHits.inc({ outcome: 'hit' });

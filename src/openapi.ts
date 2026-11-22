@@ -81,14 +81,6 @@ const HealthReadyResponse = openApiRegistry.register(
     .openapi({ description: 'Readiness probe response. 503 when not ready.' }),
 );
 
-openApiRegistry.register(
-  'IdempotencyConflictResponse',
-  z.object({
-    error: z.literal('idempotency_key_conflict'),
-    message: z.string(),
-  }),
-);
-
 // ── Paths ────────────────────────────────────────────────────────────
 
 openApiRegistry.registerPath({

@@ -9,8 +9,25 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect } from 'chai';
 import { generateOpenApiDocument } from '../openapi';
+import { ERROR_CODES } from '../utils/appError';
 
 const ROUTES_DIR = join(__dirname, '..', 'routes');
+const SRC_DIR = join(__dirname, '..');
+
+// Every non-test .ts file under src/ (unlike walkTs, nothing is skipped).
+function walkSrc(dir: string, acc: string[] = []): string[] {
+  for (const entry of readdirSync(dir)) {
+    const full = join(dir, entry);
+    if (statSync(full).isDirectory()) {
+      if (entry !== 'tests') {
+        walkSrc(full, acc);
+      }
+    } else if (entry.endsWith('.ts')) {
+      acc.push(full);
+    }
+  }
+  return acc;
+}
 
 // Route files we don't expect to see in OpenAPI:
 // - index.ts files just mount sub-routers; they don't define handlers
@@ -145,5 +162,21 @@ describe('OpenAPI contract', () => {
         `Missing OpenAPI registrations (${missing.length}):\n  - ${missing.join('\n  - ')}`,
       );
     }
+  });
+
+  it('the ErrorResponse schema enumerates every ErrorCode', () => {
+    const schemas = doc.components?.schemas as Record<string, Record<string, unknown>>;
+    expect(schemas.ErrorCode?.enum).to.deep.equal([...ERROR_CODES]);
+    const errorProps = (
+      schemas.ErrorResponse?.properties as Record<string, { properties: Record<string, unknown> }>
+    ).error.properties;
+    expect(errorProps.code).to.deep.equal({ $ref: '#/components/schemas/ErrorCode' });
+  });
+
+  it('no source file sends a legacy `{ error: <string> }` body', () => {
+    // Every error goes through AppError / sendAppError so it carries a code.
+    const legacy = /\.json\(\s*\{\s*(success:\s*false,\s*)?error:\s*[^{\s]/;
+    const offenders = walkSrc(SRC_DIR).filter((f) => legacy.test(readFileSync(f, 'utf8')));
+    expect(offenders, 'files with legacy error bodies').to.deep.equal([]);
   });
 });

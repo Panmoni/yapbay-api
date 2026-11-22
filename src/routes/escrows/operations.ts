@@ -16,6 +16,8 @@ import {
 import { BlockchainServiceFactory } from '../../services/blockchainService';
 import { NetworkService } from '../../services/networkService';
 import { NetworkFamily } from '../../types/networks';
+import { AppError } from '../../utils/appError';
+import { sendAppError } from '../../utils/errorResponse';
 import { getWalletAddressFromJWT } from '../../utils/jwtUtils';
 import { validateEscrowRecordBusiness } from './businessValidation';
 import { requireEscrowList } from './middleware';
@@ -46,7 +48,7 @@ router.post(
 
     const network = await NetworkService.getNetworkById(networkId);
     if (!network) {
-      res.status(400).json({ error: 'Invalid network' });
+      sendAppError(req, res, new AppError(400, 'invalid_network', 'Invalid network'));
       return;
     }
 
@@ -55,7 +57,11 @@ router.post(
       network.networkFamily === NetworkFamily.EVM ? transaction_hash : signature;
 
     if (!blockchainService.validateTransactionHash(transactionIdentifier)) {
-      res.status(400).json({ error: 'Invalid transaction identifier for network' });
+      sendAppError(
+        req,
+        res,
+        new AppError(400, 'invalid_value', 'Invalid transaction identifier for network'),
+      );
       return;
     }
 
@@ -65,7 +71,7 @@ router.post(
         networkId,
       ]);
       if (tradeCheck.length === 0) {
-        res.status(404).json({ error: 'Trade not found' });
+        sendAppError(req, res, new AppError(404, 'not_found', 'Trade not found'));
         return;
       }
 
@@ -196,10 +202,13 @@ router.post(
       }
 
       logError('Error occurred while recording escrow', error as Error);
-      res.status(500).json({
-        error: 'Internal server error',
-        details: 'Error occurred while recording escrow',
-      });
+      sendAppError(
+        req,
+        res,
+        new AppError(500, 'internal_error', 'Internal server error', {
+          reason: 'Error occurred while recording escrow',
+        }),
+      );
     }
   }),
 );

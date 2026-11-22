@@ -12,6 +12,8 @@ import {
   transactionTradeQuerySchema,
   transactionUserQuerySchema,
 } from '../../schemas/transactions';
+import { AppError } from '../../utils/appError';
+import { sendAppError } from '../../utils/errorResponse';
 import { getWalletAddressFromJWT } from '../../utils/jwtUtils';
 import { safeJsonParse } from '../../utils/safeJson';
 
@@ -29,10 +31,13 @@ router.get(
     try {
       const tradeResult = await query('SELECT id FROM trades WHERE id = $1', [id]);
       if (tradeResult.length === 0) {
-        res.status(404).json({
-          error: 'Trade not found',
-          details: `No trade found with ID ${id}`,
-        });
+        sendAppError(
+          req,
+          res,
+          new AppError(404, 'not_found', 'Trade not found', {
+            reason: `No trade found with ID ${id}`,
+          }),
+        );
         return;
       }
 
@@ -95,10 +100,11 @@ router.get(
       res.json(transactions);
     } catch (err) {
       logError(`Error in /transactions/trade/${id} endpoint`, err as Error);
-      res.status(500).json({
-        error: (err as Error).message,
-        details: 'Error occurred while fetching trade transactions',
-      });
+      sendAppError(
+        req,
+        res,
+        new AppError(500, 'internal_error', 'Error occurred while fetching trade transactions'),
+      );
     }
   }),
 );
@@ -113,10 +119,13 @@ router.get(
     const { type, limit, offset } = req.query as { type?: string; limit?: number; offset?: number };
 
     if (!walletAddress) {
-      res.status(401).json({
-        error: 'Authentication required',
-        details: 'Valid JWT with wallet address is required',
-      });
+      sendAppError(
+        req,
+        res,
+        new AppError(401, 'unauthorized', 'Authentication required', {
+          reason: 'Valid JWT with wallet address is required',
+        }),
+      );
       return;
     }
 
@@ -182,10 +191,11 @@ router.get(
       res.json(transactions);
     } catch (err) {
       logError(`Error in /transactions/user endpoint for wallet ${walletAddress}`, err as Error);
-      res.status(500).json({
-        error: (err as Error).message,
-        details: 'Error occurred while fetching user transactions',
-      });
+      sendAppError(
+        req,
+        res,
+        new AppError(500, 'internal_error', 'Error occurred while fetching user transactions'),
+      );
     }
   }),
 );

@@ -33,22 +33,6 @@ export const sendSuccess = <T>(
   });
 };
 
-export const sendError = (
-  res: Response,
-  error: string,
-  statusCode = 500,
-  details?: unknown,
-): void => {
-  const response: { success: boolean; error: string; details?: unknown } = {
-    success: false,
-    error,
-  };
-  if (details) {
-    response.details = details;
-  }
-  res.status(statusCode).json(response);
-};
-
 export const sendNetworkResponse = <T>(
   res: Response,
   data: T,

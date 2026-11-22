@@ -1,5 +1,6 @@
 import express, { type Response } from 'express';
 import { query } from '../../db';
+import { logError } from '../../logger';
 import { restrictToOwner } from '../../middleware';
 import { withErrorHandling } from '../../middleware/errorHandler';
 import { requireNetwork } from '../../middleware/networkMiddleware';
@@ -14,6 +15,8 @@ import {
   updateOfferRequestSchema,
   updateOfferResponseSchema,
 } from '../../schemas/offers';
+import { AppError } from '../../utils/appError';
+import { sendAppError } from '../../utils/errorResponse';
 import { sendNetworkResponse } from '../../utils/routeHelpers';
 import { validateOfferCreationBusiness } from './businessValidation';
 
@@ -131,13 +134,14 @@ router.put(
         );
 
         if (result.length === 0) {
-          res.status(404).json({ error: 'Offer not found' });
+          sendAppError(req, res, new AppError(404, 'not_found', 'Offer not found'));
           return;
         }
 
         sendNetworkResponse(res, result[0], req.network!.name, 'offer');
       } catch (err) {
-        res.status(500).json({ error: (err as Error).message });
+        logError('Offer update failed', err as Error);
+        sendAppError(req, res, new AppError(500, 'internal_error', 'Internal server error'));
       }
     }),
   ),
@@ -162,7 +166,7 @@ router.delete(
           networkId,
         ]);
         if (offerCheck.length === 0) {
-          res.status(404).json({ error: 'Offer not found' });
+          sendAppError(req, res, new AppError(404, 'not_found', 'Offer not found'));
           return;
         }
 
@@ -172,10 +176,16 @@ router.delete(
         );
 
         if (activeTrades.length > 0) {
-          res.status(400).json({
-            error: `Cannot delete - ${activeTrades.length} active trades exist`,
-            active_trades: activeTrades.length,
-          });
+          sendAppError(
+            req,
+            res,
+            new AppError(
+              400,
+              'offer_has_active_trades',
+              `Cannot delete - ${activeTrades.length} active trades exist`,
+              { active_trades: activeTrades.length },
+            ),
+          );
           return;
         }
 
@@ -185,7 +195,11 @@ router.delete(
         );
 
         if (result.length === 0) {
-          res.status(500).json({ error: 'Unexpected error deleting offer' });
+          sendAppError(
+            req,
+            res,
+            new AppError(500, 'internal_error', 'Unexpected error deleting offer'),
+          );
           return;
         }
 
@@ -194,15 +208,17 @@ router.delete(
         const error = err as Error & { code?: string };
 
         if (error.code === '23503') {
-          res.status(400).json({
-            error: 'Cannot delete offer - it is referenced by other records',
-            details: error.message,
-          });
+          sendAppError(
+            req,
+            res,
+            new AppError(
+              400,
+              'conflict',
+              'Cannot delete offer - it is referenced by other records',
+            ),
+          );
         } else {
-          res.status(500).json({
-            error: 'Internal server error',
-            details: error.message,
-          });
+          sendAppError(req, res, new AppError(500, 'internal_error', 'Internal server error'));
         }
       }
     }),

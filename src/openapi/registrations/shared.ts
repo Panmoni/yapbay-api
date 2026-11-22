@@ -6,16 +6,65 @@
 
 import { z } from 'zod';
 import { openApiRegistry } from '../../openapi';
+import { ERROR_CODES } from '../../utils/appError';
+
+export const ErrorCodeSchema = openApiRegistry.register(
+  'ErrorCode',
+  z.enum(ERROR_CODES).openapi({
+    description:
+      'Stable machine-readable error code. Clients branch on this, never on `message`. Closed set: new codes are appended, existing ones never change meaning.',
+  }),
+);
 
 const errorResponse = z
   .object({
-    error: z.string(),
-    message: z.string().optional(),
-    details: z.string().optional(),
+    error: z.object({
+      code: ErrorCodeSchema,
+      message: z.string().openapi({ description: 'Human-readable; wording may change.' }),
+      details: z
+        .object({
+          request_id: z.string(),
+          timestamp: z.string().datetime(),
+          path: z.string(),
+          method: z.string(),
+          retry_after: z.number().int().nullable().optional(),
+        })
+        .catchall(z.unknown())
+        .optional()
+        .openapi({
+          description: 'Request metadata plus optional, code-specific context fields.',
+        }),
+      issues: z
+        .array(
+          z.object({
+            code: z.string(),
+            message: z.string(),
+            path: z.string(),
+            expected: z.string().optional(),
+          }),
+        )
+        .optional()
+        .openapi({ description: 'Present on `validation_error` and `response_validation_error`.' }),
+      fields: z
+        .array(z.string())
+        .optional()
+        .openapi({ description: 'Offending columns on database constraint errors.' }),
+    }),
   })
   .openapi({
     description: 'Standard error envelope.',
-    example: { error: 'invalid_value', message: 'A value failed validation.' },
+    example: {
+      error: {
+        code: 'not_found',
+        message: 'Trade not found',
+        details: {
+          request_id: 'req_6f1c1f0e-2b7e-4d7a-9a51-0d6c4f8f3b21',
+          timestamp: '2026-11-22T12:00:00.000Z',
+          path: '/trades/42',
+          method: 'GET',
+        },
+      },
+    },
   });
 
 export const ErrorResponse = openApiRegistry.register('ErrorResponse', errorResponse);

@@ -16,7 +16,9 @@ import {
   recordTransactionRequestSchema,
   recordTransactionResponseSchema,
 } from '../../schemas/transactions';
+import { AppError } from '../../utils/appError';
 import { isDevMode } from '../../utils/envConfig';
+import { sendAppError } from '../../utils/errorResponse';
 import { safeJsonParse } from '../../utils/safeJson';
 import { VALID_LEG_TRANSITIONS } from '../../utils/stateTransitions';
 
@@ -109,10 +111,13 @@ router.post(
         const tradeResult = await query('SELECT id FROM trades WHERE id = $1', [trade_id]);
         if (tradeResult.length === 0) {
           console.log(`[ERROR] Trade not found in /transactions/record: trade_id=${trade_id}`);
-          res.status(404).json({
-            error: 'Trade not found',
-            details: `No trade found with ID ${trade_id}`,
-          });
+          sendAppError(
+            req,
+            res,
+            new AppError(404, 'not_found', 'Trade not found', {
+              reason: `No trade found with ID ${trade_id}`,
+            }),
+          );
           return;
         }
 
@@ -154,10 +159,13 @@ router.post(
           console.error(
             `[ERROR] Failed to record transaction ${transactionIdentifier} for trade ${trade_id}`,
           );
-          res.status(500).json({
-            error: 'Failed to record transaction',
-            details: 'Database operation failed',
-          });
+          sendAppError(
+            req,
+            res,
+            new AppError(500, 'internal_error', 'Failed to record transaction', {
+              reason: 'Database operation failed',
+            }),
+          );
           return;
         }
 
@@ -172,10 +180,13 @@ router.post(
         console.error('[ERROR] Exception in /transactions/record endpoint:', error);
         logError(`Error in /transactions/record endpoint for trade ${trade_id}`, error);
 
-        res.status(500).json({
-          error: 'Internal server error',
-          details: 'Error occurred while recording transaction',
-        });
+        sendAppError(
+          req,
+          res,
+          new AppError(500, 'internal_error', 'Internal server error', {
+            reason: 'Error occurred while recording transaction',
+          }),
+        );
       }
     }),
   ),

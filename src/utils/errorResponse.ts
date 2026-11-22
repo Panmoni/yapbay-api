@@ -1,12 +1,23 @@
 import { randomUUID } from 'node:crypto';
 import type { Request, Response } from 'express';
 import type { ZodError, ZodIssue } from 'zod';
+import type { AppError, ErrorCode } from './appError';
+
+/**
+ * The request fields an error response reads. Narrower than `Request` so
+ * handlers with Zod-typed params/query (`TypedRequest`) can pass theirs.
+ */
+export type ErrorRequest = Pick<Request, 'method' | 'originalUrl' | 'path'> & {
+  requestId?: string;
+};
 
 /**
  * Options for creating an error response
  */
 export interface ErrorResponseOptions {
-  code: string;
+  code: ErrorCode;
+  /** Extra client-safe context merged into `error.details`. */
+  extra?: Record<string, unknown>;
   message: string;
   requestId?: string;
   retryAfter?: number;
@@ -32,7 +43,7 @@ export interface ValidationIssue {
  */
 export interface ErrorResponse {
   error: {
-    code: string;
+    code: ErrorCode;
     message: string;
     details?: {
       request_id: string;
@@ -40,6 +51,7 @@ export interface ErrorResponse {
       path: string;
       method: string;
       retry_after?: number | null;
+      [key: string]: unknown;
     };
     /** Present when `code === 'validation_error'` or `'response_validation_error'`. */
     issues?: ValidationIssue[];
@@ -49,12 +61,17 @@ export interface ErrorResponse {
 /**
  * Create a standardized error response
  */
-export function createErrorResponse(req: Request, options: ErrorResponseOptions): ErrorResponse {
-  const { code, message, requestId, retryAfter } = options;
+export function createErrorResponse(
+  req: ErrorRequest,
+  options: ErrorResponseOptions,
+): ErrorResponse {
+  const { code, message, requestId, retryAfter, extra } = options;
 
   const finalRequestId = requestId || req.requestId || `req_${randomUUID()}`;
 
+  // Standard keys are spread last so `extra` can never overwrite them.
   const details: ErrorResponse['error']['details'] = {
+    ...extra,
     request_id: finalRequestId,
     timestamp: new Date().toISOString(),
     path: req.originalUrl || req.path || '/',
@@ -78,11 +95,20 @@ export function sendErrorResponse(
   req: Request,
   res: Response,
   statusCode: number,
-  code: string,
+  code: ErrorCode,
   message: string,
   options?: { retryAfter?: number },
 ): void {
   res.status(statusCode).json(createErrorResponse(req, { code, message, statusCode, ...options }));
+}
+
+/**
+ * Send an `AppError` as a standardized error response.
+ */
+export function sendAppError(req: ErrorRequest, res: Response, err: AppError): void {
+  res
+    .status(err.status)
+    .json(createErrorResponse(req, { code: err.code, message: err.message, extra: err.details }));
 }
 
 /**

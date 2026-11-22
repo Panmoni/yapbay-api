@@ -6,6 +6,8 @@ import { handler } from '../../middleware/typedHandler';
 import { validate } from '../../middleware/validate';
 import { validateResponse } from '../../middleware/validateResponse';
 import { adminLoginRequestSchema, adminLoginResponseSchema } from '../../schemas/admin';
+import { AppError } from '../../utils/appError';
+import { sendAppError } from '../../utils/errorResponse';
 import { type CustomJwtPayload, signJwt } from '../../utils/jwtUtils';
 
 const router = express.Router();
@@ -31,12 +33,12 @@ router.post(
     handler(loginSchemas, async (req, res: Response): Promise<void> => {
       const { username, password } = req.body;
       if (username !== process.env.ADMIN_USERNAME) {
-        res.status(401).json({ error: 'Invalid credentials' });
+        sendAppError(req, res, new AppError(401, 'unauthorized', 'Invalid credentials'));
         return;
       }
       const passwordMatch = await bcrypt.compare(password, process.env.ADMIN_PASSWORD_HASH!);
       if (!passwordMatch) {
-        res.status(401).json({ error: 'Invalid credentials' });
+        sendAppError(req, res, new AppError(401, 'unauthorized', 'Invalid credentials'));
         return;
       }
       const token = signJwt({ sub: username, role: 'admin' } as CustomJwtPayload);

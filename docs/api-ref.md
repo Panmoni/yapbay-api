@@ -423,17 +423,48 @@ USDC amounts are **strings** (decimal format, up to 6 decimal places) to preserv
 ```json
 {
   "error": {
-    "code": "string",
-    "message": "Error description",
+    "code": "not_found",
+    "message": "Trade not found",
     "details": {
       "request_id": "req_...",
       "timestamp": "...",
       "path": "...",
-      "method": "..."
+      "method": "...",
+      "reason": "No trade found with ID 42"
     }
   }
 }
 ```
+
+Every error body uses this envelope. Branch on `error.code`, never on `message`:
+messages may be reworded at any time, codes may not. `details` always carries the
+request metadata and may add code-specific context (`reason`, `validNetworks`,
+`allowedTransitions`, `active_trades`).
+
+The codes form a closed set, defined in `src/utils/appError.ts` (`ERROR_CODES`) and
+published as the `ErrorCode` schema in the OpenAPI spec. New codes are appended;
+existing codes never change meaning.
+
+| Code | Typical status | Meaning |
+|---|---|---|
+| `validation_error` | 400 | Request failed its Zod schema; see `issues` |
+| `missing_field` / `invalid_value` | 400 | A required value is absent or malformed |
+| `invalid_amount` | 400 | Trade amount outside the offer's limits |
+| `invalid_network` | 400 | Unknown, missing, or malformed network |
+| `invalid_state_transition` | 400 | Trade state change not allowed from the current state |
+| `missing_idempotency_key` / `invalid_idempotency_key` | 400 | `Idempotency-Key` header absent or not a UUID v4 |
+| `unauthorized` | 401 | Missing, malformed, or invalid credentials |
+| `forbidden` | 403 | Authenticated, but not allowed to act on this resource |
+| `wallet_claim_missing` | 403/404 | JWT carries no wallet address |
+| `https_required` / `ip_blocked` | 403 | Transport or IP policy rejection |
+| `not_found` | 404 | Resource does not exist (or is not visible to the caller) |
+| `conflict` / `referenced_resource_missing` / `resource_finalized` / `retry_conflict` | 400/409 | Database constraint outcome |
+| `idempotency_key_conflict` | 409 | Key reused with a different request body |
+| `offer_unavailable` / `offer_has_active_trades` / `self_trade` / `trade_not_cancellable` | 400 | Domain rule rejected the request |
+| `rate_limit_exceeded` | 429 | Too many requests; see `retry_after` |
+| `internal_error` | 500 | Unexpected failure. The message is generic; internals are logged, never returned |
+| `response_validation_error` | 500 | The server's own response failed its schema |
+| `network_unavailable` / `prices_unavailable` / `service_unavailable` | 5xx | A dependency is down or not configured |
 
 Common HTTP Status Codes:
 - 200: Success

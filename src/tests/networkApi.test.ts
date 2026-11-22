@@ -80,9 +80,9 @@ describe.skip('Network API Integration Tests (Celo - DISABLED)', () => {
         .set('X-Network-Name', 'invalid-network')
         .expect(400);
 
-      expect(response.body.error).to.equal('Invalid network specified');
-      expect(response.body.validNetworks).to.include('celo-alfajores');
-      expect(response.body.validNetworks).to.include('celo-mainnet');
+      expect(response.body.error.code).to.equal('invalid_network');
+      expect(response.body.error.details.validNetworks).to.include('celo-alfajores');
+      expect(response.body.error.details.validNetworks).to.include('celo-mainnet');
     });
 
     it('should use default network when no header provided', async () => {
@@ -151,7 +151,7 @@ describe.skip('Network API Integration Tests (Celo - DISABLED)', () => {
         .set('X-Network-Name', 'celo-mainnet')
         .expect(404);
 
-      expect(response.body.error).to.equal('Offer not found');
+      expect(response.body.error.code).to.equal('not_found');
     });
   });
 
@@ -244,7 +244,7 @@ describe.skip('Network API Integration Tests (Celo - DISABLED)', () => {
         })
         .expect(404);
 
-      expect(response.body.error).to.equal('Leg 1 offer not found');
+      expect(response.body.error.code).to.equal('not_found');
     });
 
     it('should successfully create trade with offer from same network', async () => {
@@ -319,14 +319,14 @@ describe.skip('Network API Integration Tests (Celo - DISABLED)', () => {
         .set('X-Network-Name', 'nonexistent-network')
         .expect(400);
 
-      expect(response.body.error).to.equal('Invalid network specified');
+      expect(response.body.error.code).to.equal('invalid_network');
     });
 
     it('should provide helpful error messages for missing network', async () => {
       const response = await request(app).get('/api/offers').set('X-Network-Name', '').expect(400);
 
-      expect(response.body.error).to.equal('Invalid network specified');
-      expect(response.body.validNetworks).to.exist;
+      expect(response.body.error.code).to.equal('invalid_network');
+      expect(response.body.error.details.validNetworks).to.exist;
     });
   });
 
@@ -345,7 +345,7 @@ describe.skip('Network API Integration Tests (Celo - DISABLED)', () => {
         .set('X-Network-Name', 'celo-mainnet')
         .expect(404);
 
-      expect(response.body.error).to.equal('Offer not found');
+      expect(response.body.error.code).to.equal('not_found');
     });
 
     it('should enforce network isolation in update operations', async () => {
@@ -366,7 +366,7 @@ describe.skip('Network API Integration Tests (Celo - DISABLED)', () => {
         })
         .expect(404);
 
-      expect(response.body.error).to.equal('offer not found');
+      expect(response.body.error.code).to.equal('not_found');
     });
   });
 });

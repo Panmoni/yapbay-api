@@ -14,6 +14,8 @@ import {
   escrowStoredBalanceResponseSchema,
   onchainEscrowIdParamsSchema,
 } from '../../schemas/escrows';
+import { AppError } from '../../utils/appError';
+import { sendAppError } from '../../utils/errorResponse';
 import { requireEscrowParticipant } from './middleware';
 
 const router = express.Router();
@@ -41,7 +43,7 @@ router.get(
       });
     } catch (error) {
       console.error('Error fetching escrow balance:', error);
-      res.status(500).json({ error: 'Failed to fetch escrow balance' });
+      sendAppError(req, res, new AppError(500, 'internal_error', 'Failed to fetch escrow balance'));
     }
   }),
 );
@@ -67,7 +69,11 @@ router.get(
       });
     } catch (error) {
       console.error('Error fetching stored escrow balance:', error);
-      res.status(500).json({ error: 'Failed to fetch stored escrow balance' });
+      sendAppError(
+        req,
+        res,
+        new AppError(500, 'internal_error', 'Failed to fetch stored escrow balance'),
+      );
     }
   }),
 );
@@ -93,7 +99,11 @@ router.get(
       });
     } catch (error) {
       console.error('Error fetching calculated escrow balance:', error);
-      res.status(500).json({ error: 'Failed to fetch calculated escrow balance' });
+      sendAppError(
+        req,
+        res,
+        new AppError(500, 'internal_error', 'Failed to fetch calculated escrow balance'),
+      );
     }
   }),
 );
@@ -122,7 +132,11 @@ router.get(
       });
     } catch (error) {
       console.error('Error fetching sequential escrow info:', error);
-      res.status(500).json({ error: 'Failed to fetch sequential escrow info' });
+      sendAppError(
+        req,
+        res,
+        new AppError(500, 'internal_error', 'Failed to fetch sequential escrow info'),
+      );
     }
   }),
 );
@@ -150,7 +164,11 @@ router.get(
       });
     } catch (error) {
       console.error('Error checking auto-cancel eligibility:', error);
-      res.status(500).json({ error: 'Failed to check auto-cancel eligibility' });
+      sendAppError(
+        req,
+        res,
+        new AppError(500, 'internal_error', 'Failed to check auto-cancel eligibility'),
+      );
     }
   }),
 );

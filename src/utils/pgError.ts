@@ -8,8 +8,10 @@
  * names) — and only surface a small, whitelisted shape.
  */
 
+import type { ErrorCode } from './appError';
+
 export interface PgErrorMapping {
-  code: string;
+  code: ErrorCode;
   fields?: string[];
   message: string;
   retryAfter?: number;

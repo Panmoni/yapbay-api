@@ -50,7 +50,7 @@ router.get(
         };
         logError('Failed to fetch prices', error);
         const status = error.response?.status || 500;
-        const message = error.response?.data?.message || error.message || 'Failed to fetch prices';
+        const message = 'Failed to fetch prices';
         sendErrorResponse(req, res, status, 'prices_unavailable', message);
       }
     }),

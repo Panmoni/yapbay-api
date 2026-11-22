@@ -104,9 +104,9 @@ describe('Solana API Integration Tests', () => {
         .set('Authorization', authToken)
         .expect(400);
 
-      expect(response.body.error).to.equal('Invalid network specified');
-      expect(response.body.validNetworks).to.include('solana-devnet');
-      expect(response.body.validNetworks).to.include('solana-mainnet');
+      expect(response.body.error.code).to.equal('invalid_network');
+      expect(response.body.error.details.validNetworks).to.include('solana-devnet');
+      expect(response.body.error.details.validNetworks).to.include('solana-mainnet');
     });
 
     it('should use default network when no header provided', async () => {
@@ -156,8 +156,8 @@ describe('Solana API Integration Tests', () => {
         .set('Authorization', authToken)
         .expect(400);
 
-      expect(response.body.error).to.equal('Invalid network specified');
-      expect(response.body.validNetworks).to.exist;
+      expect(response.body.error.code).to.equal('invalid_network');
+      expect(response.body.error.details.validNetworks).to.exist;
     });
 
     it('should reject null network header', async () => {
@@ -167,7 +167,7 @@ describe('Solana API Integration Tests', () => {
         .set('Authorization', authToken)
         .expect(400);
 
-      expect(response.body.error).to.equal('Invalid network specified');
+      expect(response.body.error.code).to.equal('invalid_network');
     });
   });
 
@@ -231,7 +231,7 @@ describe('Solana API Integration Tests', () => {
         .set('Authorization', authToken)
         .expect(503);
 
-      expect(mainnetResponse.body.error).to.equal('Network unavailable');
+      expect(mainnetResponse.body.error.code).to.equal('network_unavailable');
     });
 
     it('should not find offers from other Solana networks by ID', async () => {
@@ -242,7 +242,7 @@ describe('Solana API Integration Tests', () => {
         .set('Authorization', authToken)
         .expect(503);
 
-      expect(response.body.error).to.equal('Network unavailable');
+      expect(response.body.error.code).to.equal('network_unavailable');
     });
 
     it('should isolate offers by Solana network family', async () => {
@@ -405,7 +405,7 @@ describe('Solana API Integration Tests', () => {
       );
       expect(testDevnetOffers).to.have.length(1);
       expect(testDevnetOffers[0].offer_type).to.equal('BUY');
-      expect(mainnetResponse.body.error).to.equal('Network unavailable');
+      expect(mainnetResponse.body.error.code).to.equal('network_unavailable');
     });
   });
 
@@ -417,8 +417,8 @@ describe('Solana API Integration Tests', () => {
         .set('Authorization', authToken)
         .expect(400);
 
-      expect(response.body.error).to.equal('Invalid network specified');
-      expect(response.body.validNetworks).to.exist;
+      expect(response.body.error.code).to.equal('invalid_network');
+      expect(response.body.error.details.validNetworks).to.exist;
     });
 
     it('should provide helpful error messages for missing network', async () => {
@@ -428,8 +428,8 @@ describe('Solana API Integration Tests', () => {
         .set('Authorization', authToken)
         .expect(400);
 
-      expect(response.body.error).to.equal('Invalid network specified');
-      expect(response.body.validNetworks).to.exist;
+      expect(response.body.error.code).to.equal('invalid_network');
+      expect(response.body.error.details.validNetworks).to.exist;
     });
 
     it('should handle malformed network headers', async () => {
@@ -439,7 +439,7 @@ describe('Solana API Integration Tests', () => {
         .set('Authorization', authToken)
         .expect(400);
 
-      expect(response.body.error).to.equal('Invalid network specified');
+      expect(response.body.error.code).to.equal('invalid_network');
     });
 
     it('should handle case sensitivity in network names', async () => {
@@ -449,7 +449,7 @@ describe('Solana API Integration Tests', () => {
         .set('Authorization', authToken)
         .expect(400);
 
-      expect(response.body.error).to.equal('Invalid network specified');
+      expect(response.body.error.code).to.equal('invalid_network');
     });
 
     it('should handle special characters in network names', async () => {
@@ -459,7 +459,7 @@ describe('Solana API Integration Tests', () => {
         .set('Authorization', authToken)
         .expect(400);
 
-      expect(response.body.error).to.equal('Invalid network specified');
+      expect(response.body.error.code).to.equal('invalid_network');
     });
 
     it('should handle very long network names', async () => {
@@ -470,7 +470,7 @@ describe('Solana API Integration Tests', () => {
         .set('Authorization', authToken)
         .expect(400);
 
-      expect(response.body.error).to.equal('Invalid network specified');
+      expect(response.body.error.code).to.equal('invalid_network');
     });
   });
 
@@ -589,7 +589,7 @@ describe('Solana API Integration Tests', () => {
         .set('Authorization', authToken)
         .expect(503);
 
-      expect(response.body.error).to.equal('Network unavailable');
+      expect(response.body.error.code).to.equal('network_unavailable');
     });
 
     it('should enforce network isolation in update operations', async () => {
@@ -617,7 +617,7 @@ describe('Solana API Integration Tests', () => {
         })
         .expect(503);
 
-      expect(response.body.error).to.equal('Network unavailable');
+      expect(response.body.error.code).to.equal('network_unavailable');
     });
 
     it('should prevent cross-network data access in list operations', async () => {
@@ -668,7 +668,7 @@ describe('Solana API Integration Tests', () => {
       );
       expect(testDevnetOffers).to.have.length(1);
       expect(testDevnetOffers[0].offer_type).to.equal('BUY');
-      expect(mainnetResponse.body.error).to.equal('Network unavailable');
+      expect(mainnetResponse.body.error.code).to.equal('network_unavailable');
     });
   });
 
@@ -774,7 +774,7 @@ describe('Solana API Integration Tests', () => {
             expect(response.body.network).to.exist;
           }
         } else if (response.status === 503) {
-          expect(response.body.error).to.equal('Network unavailable');
+          expect(response.body.error.code).to.equal('network_unavailable');
         }
       });
     });

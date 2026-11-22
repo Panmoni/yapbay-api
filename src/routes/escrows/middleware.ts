@@ -1,6 +1,8 @@
 import type { NextFunction, Response } from 'express';
 import { query } from '../../db';
 import type { AuthenticatedRequest } from '../../middleware/auth';
+import { AppError } from '../../utils/appError';
+import { sendAppError } from '../../utils/errorResponse';
 import { getWalletAddressFromJWT } from '../../utils/jwtUtils';
 
 export const requireEscrowParticipant = async (
@@ -13,7 +15,7 @@ export const requireEscrowParticipant = async (
   const jwtWalletAddress = getWalletAddressFromJWT(req);
 
   if (!jwtWalletAddress) {
-    res.status(401).json({ error: 'Authentication required' });
+    sendAppError(req, res, new AppError(401, 'unauthorized', 'Authentication required'));
     return;
   }
 
@@ -27,7 +29,7 @@ export const requireEscrowParticipant = async (
     );
 
     if (escrowCheck.length === 0) {
-      res.status(404).json({ error: 'Escrow not found or access denied' });
+      sendAppError(req, res, new AppError(404, 'not_found', 'Escrow not found or access denied'));
       return;
     }
 
@@ -35,7 +37,7 @@ export const requireEscrowParticipant = async (
     next();
   } catch (error) {
     console.error('Error checking escrow access:', error);
-    res.status(500).json({ error: 'Failed to verify escrow access' });
+    sendAppError(req, res, new AppError(500, 'internal_error', 'Failed to verify escrow access'));
   }
 };
 
@@ -47,7 +49,11 @@ export const requireEscrowList = async (
   const jwtWalletAddress = getWalletAddressFromJWT(req);
 
   if (!jwtWalletAddress) {
-    res.status(404).json({ error: 'Wallet address not found in token' });
+    sendAppError(
+      req,
+      res,
+      new AppError(404, 'wallet_claim_missing', 'Wallet address not found in token'),
+    );
     return;
   }
 

@@ -10,6 +10,8 @@
 import type { NextFunction, Response } from 'express';
 import { query } from '../../db';
 import type { AuthenticatedRequest } from '../../middleware/auth';
+import { AppError } from '../../utils/appError';
+import { sendAppError } from '../../utils/errorResponse';
 import { getWalletAddressFromJWT } from '../../utils/jwtUtils';
 
 /**
@@ -27,7 +29,7 @@ export const validateOfferCreationBusiness = async (
   const jwtWalletAddress = getWalletAddressFromJWT(req);
 
   if (!jwtWalletAddress) {
-    res.status(403).json({ error: 'No wallet address in token' });
+    sendAppError(req, res, new AppError(403, 'wallet_claim_missing', 'No wallet address in token'));
     return;
   }
 
@@ -39,13 +41,23 @@ export const validateOfferCreationBusiness = async (
       accountCheck.length === 0 ||
       accountCheck[0].wallet_address.toLowerCase() !== jwtWalletAddress.toLowerCase()
     ) {
-      res
-        .status(403)
-        .json({ error: 'Unauthorized: You can only create offers for your own account' });
+      sendAppError(
+        req,
+        res,
+        new AppError(
+          403,
+          'forbidden',
+          'Unauthorized: You can only create offers for your own account',
+        ),
+      );
       return;
     }
   } catch {
-    res.status(500).json({ error: 'Error validating account ownership' });
+    sendAppError(
+      req,
+      res,
+      new AppError(500, 'internal_error', 'Error validating account ownership'),
+    );
     return;
   }
 

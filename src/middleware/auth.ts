@@ -2,6 +2,8 @@ import type { Request as ExpressRequest, NextFunction, Response } from 'express'
 import jwt from 'jsonwebtoken';
 import jwksClient from 'jwks-rsa';
 import type { NetworkConfig } from '../types/networks';
+import { AppError } from '../utils/appError';
+import { sendAppError } from '../utils/errorResponse';
 import type { CustomJwtPayload } from '../utils/jwtUtils';
 
 // Extend Express Request interface to use existing NetworkConfig
@@ -41,18 +43,18 @@ function getKey(header: jwt.JwtHeader, callback: jwt.SigningKeyCallback) {
 export const requireJWT = (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {
   const token = req.headers.authorization?.split(' ')[1];
   if (!token) {
-    res.status(401).json({ error: 'No token provided' });
+    sendAppError(req, res, new AppError(401, 'unauthorized', 'No token provided'));
     return;
   }
   const decodedHeader = jwt.decode(token, { complete: true });
   if (!decodedHeader || typeof decodedHeader === 'string') {
-    res.status(401).json({ error: 'Invalid token format' });
+    sendAppError(req, res, new AppError(401, 'unauthorized', 'Invalid token format'));
     return;
   }
   const alg = decodedHeader.header.alg;
   const jwtSecret = process.env.JWT_SECRET;
   if (alg === 'HS256' && !jwtSecret) {
-    res.status(500).json({ error: 'Server configuration error' });
+    sendAppError(req, res, new AppError(500, 'internal_error', 'Server configuration error'));
     return;
   }
 
@@ -71,7 +73,7 @@ export const requireJWT = (req: AuthenticatedRequest, res: Response, next: NextF
       : (cb: jwt.VerifyCallback) => jwt.verify(token, getKey, verifyOptions, cb);
   verifier((err, decoded) => {
     if (err) {
-      res.status(401).json({ error: 'Invalid token' });
+      sendAppError(req, res, new AppError(401, 'unauthorized', 'Invalid token'));
       return;
     }
     req.user = decoded as CustomJwtPayload;
@@ -86,7 +88,7 @@ export const requireAdmin = (
   next: NextFunction,
 ): void => {
   if (req.user?.role !== 'admin') {
-    res.status(403).json({ error: 'Forbidden' });
+    sendAppError(req, res, new AppError(403, 'forbidden', 'Forbidden'));
     return;
   }
   next();

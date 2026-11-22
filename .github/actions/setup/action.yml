@@ -1,0 +1,20 @@
+name: Setup pnpm + Node
+description: >-
+  Installs pnpm and Node with the pnpm store cached, then runs
+  `pnpm install --frozen-lockfile`. The single place CI pins these
+  versions. Run actions/checkout first: a local action is read from the
+  checked-out tree, so it cannot check the repo out itself.
+
+runs:
+  using: composite
+  steps:
+    - uses: pnpm/action-setup@08c4be7e2e672a47d11bd04269e27e5f3e8529cb # v6.0.0
+
+    - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+      with:
+        node-version: 22
+        cache: pnpm
+
+    - name: Install dependencies
+      shell: bash
+      run: pnpm install --frozen-lockfile

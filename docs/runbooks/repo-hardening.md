@@ -14,8 +14,10 @@ automated from code. Run once per repo (or after settings drift).
 1. Visit `github.com/<owner>/<repo>/settings/branches`.
 2. Confirm a rule exists for `main`. If not, jump to **Mitigate**.
 3. For the `main` rule, verify:
-   - Required status checks: `lint-and-typecheck`, `tests-fast`,
-     `tests-integration`, `security-scan` (semgrep + gitleaks job names).
+   - Required status checks: exactly the names in
+     `.github/required-checks.txt`. The `Branch Protection Audit` workflow
+     checks this weekly (`bash scripts/ci/check-required-checks.sh` runs
+     the same check locally with your `gh` login).
    - Require signed commits: **on**.
    - Include administrators: **on**.
    - Restrict force pushes: **on**.
@@ -31,12 +33,14 @@ if using Repository Rulesets):
 - Branch name pattern: `main`
 - ☑ Require status checks to pass before merging
   - ☑ Require branches to be up to date
-  - Add checks (by name as reported by the workflow runs):
-    - `lint-and-typecheck`
-    - `tests-fast`
-    - `tests-integration`
-    - `Semgrep SAST`
-    - `gitleaks secret scan`
+  - Add every check listed in `.github/required-checks.txt` (names as
+    reported by the workflow runs). That file is the source of truth: a
+    job rename must update it and this rule together, or CI's
+    `repo-guards` job and the weekly audit fail.
+  - Add the `BRANCH_PROTECTION_TOKEN` repo secret: a fine-grained PAT
+    scoped to this repo with **Administration: read**. The weekly
+    `Branch Protection Audit` needs it — `GITHUB_TOKEN` cannot read
+    branch protection.
   - Optional (nightly only): `image-scan.yml`, `mutation-test.yml`,
     `perf-regression.yml` — **do NOT** mark required; they run on
     schedule, not per-PR.

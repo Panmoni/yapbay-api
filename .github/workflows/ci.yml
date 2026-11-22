@@ -14,6 +14,9 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# Required status checks for main are listed in .github/required-checks.txt.
+# Renaming a job here without updating that file fails `repo-guards`.
+
 jobs:
   lint-and-typecheck:
     runs-on: ubuntu-latest
@@ -21,14 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
-      - uses: pnpm/action-setup@08c4be7e2e672a47d11bd04269e27e5f3e8529cb # v6.0.0
-
-      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
-        with:
-          node-version: 22
-          cache: pnpm
-
-      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/setup
 
       - name: Biome check
         run: pnpm lint
@@ -65,9 +61,40 @@ jobs:
             --to ${{ github.event.pull_request.head.sha }} \
             --verbose
 
-  # Advisory-only for now. Wired up but not required — the current Mocha suite
-  # depends on a live Postgres + blockchain fixtures that aren't reproducible
-  # in CI yet. Flip `continue-on-error: false` and mark this job a required
+  # Workflow lint, NUL-byte guard, and the required-checks list. Required.
+  repo-guards:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      # Binary download pinned by version and SHA-256. Bump both together
+      # from the release's actionlint_<version>_checksums.txt.
+      - name: Install actionlint
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          set -euo pipefail
+          tarball="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL -o "${tarball}" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${tarball}"
+          echo "${ACTIONLINT_SHA256}  ${tarball}" | sha256sum -c -
+          tar -xzf "${tarball}" actionlint
+          sudo mv actionlint /usr/local/bin/actionlint
+          actionlint -version
+
+      # Lints every file under .github/workflows/, and runs shellcheck on
+      # each `run:` script (shellcheck ships on the runner image).
+      - name: actionlint
+        run: actionlint
+
+      - name: NUL-byte guard
+        run: bash scripts/ci/check-nul-bytes.sh
+
+      - name: Required checks are real jobs
+        run: bash scripts/ci/check-required-checks.sh --offline
+
   # Fast pure tests that don't need a DB: property tests (decimalMath,
   # safeJson) + OpenAPI contract test. Required.
   tests-fast:
@@ -75,22 +102,39 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-      - uses: pnpm/action-setup@08c4be7e2e672a47d11bd04269e27e5f3e8529cb # v6.0.0
-      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
-        with:
-          node-version: 22
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/setup
       - name: Property tests
         run: pnpm test:property
       - name: OpenAPI contract test
         run: pnpm test:contract
+
+  # Decides whether the Postgres jobs below run. Docs-only changes (`*.md`,
+  # LICENSE) skip them; anything else, or any doubt, runs them. Required:
+  # if this job failed, its dependents would report "skipped", and a skipped
+  # required check counts as passing.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      heavy: ${{ steps.detect.outputs.heavy }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+      - name: Detect docs-only change
+        id: detect
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: bash scripts/ci/changed-files.sh
 
   # Integration tests that need a real Postgres. Required. Uses the same
   # postgres service container the legacy `tests` job used, plus the
   # bootstrap script + migration runner, so advisory locks and partial
   # unique indexes the idempotency middleware depends on are present.
   tests-integration:
+    needs: changes
+    if: needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     services:
@@ -113,12 +157,7 @@ jobs:
       NODE_ENV: test
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-      - uses: pnpm/action-setup@08c4be7e2e672a47d11bd04269e27e5f3e8529cb # v6.0.0
-      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
-        with:
-          node-version: 22
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/setup
       - name: Apply schema
         run: psql "$POSTGRES_URL" -f schema.sql
       - name: Apply migrations
@@ -132,6 +171,8 @@ jobs:
   # need live devnet access and are flaky in CI. Keep visible so we know
   # when a PR breaks a covered path, but don't block merges on it.
   tests-legacy:
+    needs: changes
+    if: needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     continue-on-error: true
@@ -155,12 +196,7 @@ jobs:
       NODE_ENV: test
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-      - uses: pnpm/action-setup@08c4be7e2e672a47d11bd04269e27e5f3e8529cb # v6.0.0
-      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
-        with:
-          node-version: 22
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/setup
       - name: Apply schema
         run: psql "$POSTGRES_URL" -f schema.sql
       - name: Apply migrations

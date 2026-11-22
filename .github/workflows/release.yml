@@ -41,16 +41,8 @@ jobs:
           fetch-depth: 0   # semantic-release needs full history for commit analysis
           persist-credentials: true
 
-      - uses: pnpm/action-setup@08c4be7e2e672a47d11bd04269e27e5f3e8529cb # v6.0.0
-
-      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
-        with:
-          # semantic-release requires Node ^22.14 || >=24.10 since its
-          # 2026-03 release. Node 22 is also the API runtime major.
-          node-version: 22
-          cache: pnpm
-
-      - run: pnpm install --frozen-lockfile
+      # Node 22 from the shared action; semantic-release needs ^22.14 || >=24.10.
+      - uses: ./.github/actions/setup
 
       # Explicit identity on the `chore(release)` commits that
       # @semantic-release/git pushes back to main. The plugin has its own

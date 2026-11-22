@@ -1,0 +1,16 @@
+# Status checks that branch protection on `main` must require — one check
+# name per line, exactly as the workflow run reports it (the job's `name:`,
+# or its job id when it has none).
+#
+# scripts/ci/check-required-checks.sh enforces this file both ways:
+#   - CI (`repo-guards`): every name here is a job in a pull_request workflow,
+#     so renaming a job without updating this file fails the PR.
+#   - Weekly (`branch-protection.yml`): main's protection requires exactly
+#     these names, no more and no fewer.
+lint-and-typecheck
+tests-fast
+changes
+tests-integration
+repo-guards
+Semgrep SAST
+gitleaks secret scan

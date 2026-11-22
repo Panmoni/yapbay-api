@@ -12,13 +12,11 @@
  */
 
 import { z } from 'zod';
+import { emptyStrictObject } from './primitives/empty';
 import { networkFamilyEnum, networkTypeEnum } from './primitives/enums';
 
 /** Date that may be either a JS Date or an ISO string. */
 const dateOrIsoString = z.union([z.date(), z.iso.datetime()]);
-
-/** Empty strict query/params/body for endpoints that take no input. */
-export const emptyStrictObject = z.strictObject({});
 
 /** Health request: no params/query/body. */
 export const healthRequestSchemas = {
@@ -112,3 +110,35 @@ export const healthResponseSchema = z.strictObject({
 });
 
 export type HealthResponse = z.infer<typeof healthResponseSchema>;
+
+/**
+ * GET /health/live response. Liveness never touches a dependency.
+ */
+export const healthLiveResponseSchema = z.strictObject({
+  status: z.literal('ok'),
+  timestamp: z.iso.datetime(),
+});
+
+/** One readiness sub-check, mirroring `SubCheck` in services/healthCheckService.ts. */
+const readinessSubCheckSchema = z.strictObject({
+  detail: z.string().optional(),
+  // Wall-clock delta: a clock step can make it negative, so no sign check.
+  latencyMs: z.number().optional(),
+  status: z.enum(['ok', 'degraded', 'down']),
+});
+
+/**
+ * GET /health/ready response, mirroring `ReadinessReport`.
+ *
+ * Only 2xx bodies are validated, so this covers "ok" and "degraded"; the 503
+ * "down" body passes through unvalidated, as every error body does.
+ */
+export const healthReadyResponseSchema = z.strictObject({
+  checks: z.strictObject({
+    db: readinessSubCheckSchema,
+    listener: readinessSubCheckSchema,
+    rpc: readinessSubCheckSchema,
+  }),
+  status: z.enum(['ok', 'degraded', 'down']),
+  timestamp: z.iso.datetime(),
+});

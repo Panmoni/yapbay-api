@@ -5,7 +5,7 @@
 - Alert: `yapbay_db_pool_connections{kind="waiting"}` > 0 sustained.
 - 503 / 504 spike from the API.
 - Request durations regressing at p95/p99.
-- `/health/ready` returning 503 with `checks.db = { ok: false }`.
+- `/health/ready` returning 503 with `checks.db.status = "down"`.
 
 ## Diagnose
 

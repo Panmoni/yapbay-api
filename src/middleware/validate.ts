@@ -6,6 +6,13 @@
  * (and possibly transformed/coerced) values so route handlers see typed data.
  * On failure, returns a 400 with the standardized validation_error response.
  *
+ * **Undeclared targets are strict-empty.** A route that declares no schema
+ * for `params`, `query` or `body` gets `emptyStrictObject` for it, so any
+ * unexpected key is a 400 rather than silently ignored. Every route therefore
+ * validates all three inputs. `headers` is the exception: it carries auth,
+ * idempotency and network selectors the route never declares, so it is only
+ * validated when a schema is given.
+ *
  * **No env-flag escape hatch.** Validation runs on every request, always.
  * If a schema is wrong, the fix is a code change and a redeploy.
  *
@@ -20,6 +27,7 @@
 
 import type { NextFunction, Request, Response } from 'express';
 import type { ZodType } from 'zod';
+import { emptyStrictObject } from '../schemas/primitives/empty';
 import { sendValidationError } from '../utils/errorResponse';
 
 export type ValidationTarget = 'params' | 'query' | 'headers' | 'body';
@@ -36,6 +44,9 @@ export type SchemaFactory = (req: Request) => SchemaMap;
  */
 const TARGET_ORDER: ValidationTarget[] = ['params', 'query', 'headers', 'body'];
 
+/** Targets that default to {@link emptyStrictObject} when no schema is declared. */
+const STRICT_BY_DEFAULT = new Set<ValidationTarget>(['params', 'query', 'body']);
+
 export function validate(input: SchemaMap | SchemaFactory) {
   return (req: Request, res: Response, next: NextFunction): void => {
     const schemas = typeof input === 'function' ? input(req) : input;
@@ -45,7 +56,8 @@ export function validate(input: SchemaMap | SchemaFactory) {
     const parsed: Partial<Record<ValidationTarget, unknown>> = {};
 
     for (const target of TARGET_ORDER) {
-      const schema = schemas[target];
+      const schema =
+        schemas[target] ?? (STRICT_BY_DEFAULT.has(target) ? emptyStrictObject : undefined);
       if (!schema) {
         continue;
       }

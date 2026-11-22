@@ -26,6 +26,7 @@ import {
 import type { Request, Response } from 'express';
 import swaggerUi from 'swagger-ui-express';
 import { z } from 'zod';
+import { healthLiveResponseSchema, healthReadyResponseSchema } from './schemas/health';
 
 extendZodWithOpenApi(z);
 
@@ -55,30 +56,17 @@ const bearerAuth = openApiRegistry.registerComponent('securitySchemes', 'bearerA
 
 // ── Schemas ──────────────────────────────────────────────────────────
 
+// Health bodies reuse the runtime schemas, so the spec cannot drift from what
+// validateResponse() enforces. They are built before extendZodWithOpenApi()
+// runs, so they carry no .openapi() method: describe() sets the description.
 const HealthLiveResponse = openApiRegistry.register(
   'HealthLiveResponse',
-  z
-    .object({
-      status: z.literal('ok'),
-      timestamp: z.string().datetime(),
-    })
-    .openapi({ description: 'Liveness probe response.' }),
+  healthLiveResponseSchema.describe('Liveness probe response.'),
 );
-
-const HealthCheck = z.object({
-  ok: z.boolean(),
-  detail: z.string().optional(),
-});
 
 const HealthReadyResponse = openApiRegistry.register(
   'HealthReadyResponse',
-  z
-    .object({
-      status: z.enum(['ready', 'not_ready']),
-      timestamp: z.string().datetime(),
-      checks: z.object({ db: HealthCheck, listener: HealthCheck }),
-    })
-    .openapi({ description: 'Readiness probe response. 503 when not ready.' }),
+  healthReadyResponseSchema.describe('Readiness probe response. 503 when status is "down".'),
 );
 
 // ── Paths ────────────────────────────────────────────────────────────
@@ -102,7 +90,7 @@ openApiRegistry.registerPath({
   path: '/health/ready',
   summary: 'Readiness probe',
   description:
-    'Checks DB and listener dependencies. Returns 503 when any check fails so load balancers drain this instance without triggering a restart.',
+    'Checks DB, event listener and RPC. Returns 200 when ok or degraded, and 503 when down so load balancers drain this instance without triggering a restart.',
   tags: ['Health'],
   responses: {
     200: {

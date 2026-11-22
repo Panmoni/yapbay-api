@@ -5,7 +5,7 @@
  */
 
 import { z } from 'zod';
-import { emptyStrictObject } from './health';
+import { emptyStrictObject } from './primitives/empty';
 
 /**
  * Per-fiat price entry returned by the upstream pricing service.

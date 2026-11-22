@@ -363,48 +363,9 @@ async function startServer(): Promise<void> {
   app.use('/api-docs', ...swaggerUiMiddleware);
 
   // ── 13. Routes ─────────────────────────────────────────────────────────
+  // Includes the health router at /health: /health (full status),
+  // /health/live (liveness) and /health/ready (readiness).
   app.use('/', routes);
-
-  // Health check endpoints
-  // ─ /health/live — liveness probe: process is up. Never hits DB or listeners.
-  //   Kubernetes / load balancers use this to decide whether to restart.
-  // ─ /health/ready — readiness probe: deps (DB, listener) are healthy and we
-  //   should receive traffic. Returning 503 removes us from the LB pool without
-  //   a restart.
-  // ─ /health — legacy alias for /health/live, kept for backward compatibility
-  //   with existing deploy/monitoring scripts.
-  const livenessHandler = (_req: express.Request, res: express.Response): void => {
-    res.status(200).json({ status: 'ok', timestamp: new Date().toISOString() });
-  };
-  app.get('/health/live', livenessHandler);
-  app.get('/health', livenessHandler);
-
-  app.get('/health/ready', async (_req, res) => {
-    const checks: Record<string, { ok: boolean; detail?: string }> = {};
-
-    try {
-      await pool.query('SELECT 1');
-      checks.db = { ok: true };
-    } catch (err) {
-      // Log the real error server-side; return a generic message to the
-      // client so /health/ready can't be probed to enumerate DB hostnames,
-      // schema names, or credentials from pg error strings.
-      logger.error({ err }, '/health/ready: db check failed');
-      checks.db = { ok: false, detail: 'database unavailable' };
-    }
-
-    const listener = getListenerHealth();
-    checks.listener = listener.healthy
-      ? { ok: true, detail: `${listener.listenerCount} listener(s)` }
-      : { ok: false, detail: 'listener not healthy' };
-
-    const ready = Object.values(checks).every((c) => c.ok);
-    res.status(ready ? 200 : 503).json({
-      status: ready ? 'ready' : 'not_ready',
-      timestamp: new Date().toISOString(),
-      checks,
-    });
-  });
 
   // ── 14. Global error handler ───────────────────────────────────────────
   // MUST be the last middleware. Catches stray ZodError + uncaught route

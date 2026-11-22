@@ -132,7 +132,24 @@ async function claimKey(
       return { kind: 'replay', status: row.response_status, body: row.response_body };
     }
     if (row) {
-      await client.query('DELETE FROM idempotency_records WHERE id = $1', [row.id]);
+      // Expired. Guard on expiry too: the owner's finalize may have completed
+      // the row since our SELECT, and a completed response must survive.
+      const removed = await client.query(
+        'DELETE FROM idempotency_records WHERE id = $1 AND expires_at <= NOW()',
+        [row.id],
+      );
+      if (removed.rowCount === 0) {
+        return { kind: 'pending' };
+      }
+      if (row.response_status === null) {
+        // A placeholder outlived PENDING_TTL: its owner crashed, lost its
+        // store, or is still running — in which case this is a second execution.
+        idempotencyCacheHits.inc({ outcome: 'reclaimed_pending' });
+        logger.warn(
+          { placeholderId: row.id, route },
+          'idempotency reclaimed an expired placeholder',
+        );
+      }
     }
     const inserted = await client.query<{ id: string }>(
       `INSERT INTO idempotency_records (key, user_sub, route, request_hash, expires_at)
@@ -162,7 +179,16 @@ function sendInProgress(req: AuthenticatedRequest, res: Response): void {
  * Wrap a route (or router sub-tree) with idempotency semantics.
  */
 export function idempotency(options: IdempotencyOptions = {}) {
-  return async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
+  // Express 4 does not catch a rejected promise from async middleware.
+  return (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {
+    handle(req, res, next).catch(next);
+  };
+
+  async function handle(
+    req: AuthenticatedRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> {
     // Only applies to mutating verbs.
     if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
       next();
@@ -206,36 +232,175 @@ export function idempotency(options: IdempotencyOptions = {}) {
     const requestHash = hashRequest(req.method, req.originalUrl, req.body);
     const deadline = Date.now() + (options.inProgressWaitMs ?? DEFAULT_IN_PROGRESS_WAIT_MS);
 
-    // Claim the key, or wait for a concurrent same-key request to finish.
-    // `claimedId` is the placeholder row this request owns; null means
-    // storage failed and the request runs without idempotency (fail open).
+    // Capture and store are wired before the claim, so one `close` listener
+    // covers the whole request: a client that disconnects while waiting,
+    // while its claim is in flight, or while its handler runs is always seen.
+    // `claimedId` is the placeholder row this request owns; null means the
+    // claim failed open and the request runs without idempotency.
     let claimedId: string | null = null;
-    let sawPending = false;
-    // A waiter whose client disconnects stops waiting — it must not go on to
-    // claim the key and run the handler for nobody.
-    let waiterGone = false;
-    const onWaiterClose = (): void => {
-      waiterGone = true;
+    let captured: { body: unknown } | null = null;
+    let closed = false;
+    let finalized = false;
+
+    const releasePlaceholder = (): void => {
+      if (claimedId === null) {
+        return;
+      }
+      const id = claimedId;
+      // Only our own placeholder, and only while it is still pending.
+      withTransaction((client) =>
+        client.query('DELETE FROM idempotency_records WHERE id = $1 AND response_status IS NULL', [
+          id,
+        ]),
+      ).catch((err) =>
+        // The placeholder now blocks retries until PENDING_TTL expires.
+        logError(`idempotency placeholder ${id} release failed`, err),
+      );
     };
-    res.once('close', onWaiterClose);
+
+    // Store the outcome once the handler has responded. Only cache 2xx —
+    // 4xx/5xx drop the placeholder so the client can fix bad input and retry
+    // without rotating the key.
+    function finalize(): void {
+      if (finalized) {
+        return;
+      }
+      finalized = true;
+      // The status actually sent, not the one at capture time: if res.json
+      // threw after capture, the error handler's 500 is what the client saw.
+      const status = res.statusCode;
+      const c = captured as { body: unknown } | null;
+      if (c === null || status < 200 || status >= 300) {
+        releasePlaceholder();
+        return;
+      }
+      // Serialize body to JSON string for JSONB storage. Non-JSON responses
+      // (e.g. raw html/buffer) are wrapped so they survive round-trip.
+      // `?? null` keeps `res.json(undefined)` from becoming SQL NULL, which the
+      // pending-consistency CHECK rejects. This runs inside a `finish`
+      // listener, so a throw (BigInt, circular) must not escape.
+      let bodyJson: string;
+      try {
+        bodyJson =
+          typeof c.body === 'string' || Buffer.isBuffer(c.body)
+            ? JSON.stringify({ _raw: c.body.toString() })
+            : JSON.stringify(c.body ?? null);
+      } catch (err) {
+        logError('idempotency response not serializable', err);
+        releasePlaceholder();
+        return;
+      }
+      const id = claimedId;
+      withTransaction(async (client) => {
+        if (id !== null) {
+          // Fill in our placeholder and give it the full 24 h lifetime. The
+          // `response_status IS NULL` guard stops a placeholder that expired
+          // and was re-claimed by a retry from being overwritten twice.
+          const updated = await client.query(
+            `UPDATE idempotency_records
+                SET response_status = $2,
+                    response_body = $3::jsonb,
+                    expires_at = NOW() + INTERVAL '24 hours'
+              WHERE id = $1
+                AND response_status IS NULL`,
+            [id, status, bodyJson],
+          );
+          if (updated.rowCount === 0) {
+            // Our placeholder expired and was reclaimed or swept: a retry may
+            // have executed the handler a second time. Make it visible.
+            logError(
+              'idempotency placeholder lost before store',
+              new Error(`placeholder ${id} expired before the handler finished`),
+            );
+          }
+          return;
+        }
+        // No placeholder (the claim failed open). INSERT … ON CONFLICT DO
+        // NOTHING against whichever partial unique index matches
+        // (user_sub NULL → anon_key; NOT NULL → user_key); first write wins.
+        const inserted =
+          userSub === null
+            ? await client.query(
+                `INSERT INTO idempotency_records
+                   (key, user_sub, route, request_hash, response_status, response_body)
+                 VALUES ($1, NULL, $2, $3, $4, $5::jsonb)
+                 ON CONFLICT (key) WHERE user_sub IS NULL DO NOTHING`,
+                [key, req.originalUrl, requestHash, status, bodyJson],
+              )
+            : await client.query(
+                `INSERT INTO idempotency_records
+                   (key, user_sub, route, request_hash, response_status, response_body)
+                 VALUES ($1, $2, $3, $4, $5, $6::jsonb)
+                 ON CONFLICT (key, user_sub) WHERE user_sub IS NOT NULL DO NOTHING`,
+                [key, userSub, req.originalUrl, requestHash, status, bodyJson],
+              );
+        if (inserted.rowCount === 0) {
+          // Another request holds this key while this one ran unguarded: the
+          // handler may have executed twice.
+          logError(
+            'idempotency fail-open store found an existing row',
+            new Error(`route ${req.originalUrl}`),
+          );
+        }
+      }).catch((err) => logError(`idempotency store failed (placeholder ${id})`, err));
+    }
+
+    res.on('finish', finalize);
+    // A dropped connection fires `close` without `finish`. If the handler has
+    // already responded, store that; if it is still running, `capture` stores
+    // it later. Never release the placeholder here: the handler may yet
+    // commit, and releasing would let a retry execute it a second time.
+    res.on('close', () => {
+      closed = true;
+      if (captured !== null) {
+        finalize();
+      }
+    });
+
+    // Claim the key, or wait for a concurrent same-key request to finish.
+    let sawPending = false;
     for (;;) {
       let result: ClaimResult;
       try {
         result = await claimKey(key, userSub, req.originalUrl, requestHash);
       } catch (err) {
-        logError('idempotency lookup failed', err as Error);
-        if (sawPending) {
-          // Another request with this key is known to be in flight. Running
-          // the handler now could execute it twice, so fail closed.
-          sendInProgress(req, res);
-          return;
+        if ((err as { code?: string }).code === '23505') {
+          // A fail-open request stored this key between our lookup and our
+          // insert. The row exists now: look again on the next poll.
+          result = { kind: 'pending' };
+        } else {
+          logError('idempotency lookup failed', err);
+          if (options.required || sawPending) {
+            // A money router (required key), or a same-key request known to
+            // be in flight: running the handler unguarded could execute it
+            // twice. Fail closed.
+            idempotencyCacheHits.inc({ outcome: 'unavailable' });
+            res.setHeader('Retry-After', '5');
+            sendAppError(
+              req,
+              res,
+              new AppError(
+                503,
+                'service_unavailable',
+                'Idempotency storage is unavailable. Retry with the same Idempotency-Key.',
+              ),
+            );
+            return;
+          }
+          // Optional-key router: fail open (don't block the request), but
+          // surface for ops. Idempotency degrades to best-effort here.
+          idempotencyCacheHits.inc({ outcome: 'fail_open' });
+          break;
         }
-        // Storage unavailable — fail open (don't block the request), but
-        // surface for ops. Idempotency degrades to best-effort in this window.
-        break;
       }
       if (result.kind === 'claimed') {
         claimedId = result.id;
+        if (closed) {
+          // The client left while the claim was in flight. The handler has
+          // not run, so releasing is safe — and running it would serve nobody.
+          releasePlaceholder();
+          return;
+        }
         break;
       }
       if (result.kind === 'conflict') {
@@ -265,18 +430,16 @@ export function idempotency(options: IdempotencyOptions = {}) {
         return;
       }
       await sleep(POLL_INTERVAL_MS);
-      if (waiterGone) {
+      if (closed) {
+        // The waiter's client disconnected: stop, never claim for nobody.
         return;
       }
     }
-    res.off('close', onWaiterClose);
 
     idempotencyCacheHits.inc({ outcome: 'miss' });
 
     // Capture the response body by intercepting json/send/end. Whatever the
     // handler emits first wins; subsequent interceptions are ignored.
-    let captured: { body: unknown } | null = null;
-    let closed = false;
     const capture = (body: unknown): void => {
       if (captured === null) {
         captured = { body };
@@ -315,115 +478,8 @@ export function idempotency(options: IdempotencyOptions = {}) {
       // biome-ignore lint/suspicious/noExplicitAny: preserving express signature
     }) as any;
 
-    // Store the outcome once the handler has responded. Only cache 2xx —
-    // 4xx/5xx drop the placeholder so the client can fix bad input and retry
-    // without rotating the key.
-    const releasePlaceholder = (): void => {
-      if (claimedId === null) {
-        return;
-      }
-      // Only our own placeholder, and only while it is still pending.
-      withTransaction((client) =>
-        client.query('DELETE FROM idempotency_records WHERE id = $1 AND response_status IS NULL', [
-          claimedId,
-        ]),
-      ).catch((err) =>
-        // The placeholder now blocks retries until PENDING_TTL expires.
-        logError('idempotency placeholder release failed', err),
-      );
-    };
-
-    let finalized = false;
-    function finalize(): void {
-      if (finalized) {
-        return;
-      }
-      finalized = true;
-      // The status actually sent, not the one at capture time: if res.json
-      // threw after capture, the error handler's 500 is what the client saw.
-      const status = res.statusCode;
-      const c = captured as { body: unknown } | null;
-      if (c === null || status < 200 || status >= 300) {
-        releasePlaceholder();
-        return;
-      }
-      // Serialize body to JSON string for JSONB storage. Non-JSON responses
-      // (e.g. raw html/buffer) are wrapped so they survive round-trip.
-      // `?? null` keeps `res.json(undefined)` from becoming SQL NULL, which the
-      // pending-consistency CHECK rejects. This runs inside a `finish`
-      // listener, so a throw (BigInt, circular) must not escape.
-      let bodyJson: string;
-      try {
-        bodyJson =
-          typeof c.body === 'string' || Buffer.isBuffer(c.body)
-            ? JSON.stringify({ _raw: c.body.toString() })
-            : JSON.stringify(c.body ?? null);
-      } catch (err) {
-        logError('idempotency response not serializable', err);
-        releasePlaceholder();
-        return;
-      }
-      withTransaction(async (client) => {
-        if (claimedId !== null) {
-          // Fill in our placeholder and give it the full 24 h lifetime. The
-          // `response_status IS NULL` guard stops a placeholder that expired
-          // and was re-claimed by a retry from being overwritten twice.
-          const updated = await client.query(
-            `UPDATE idempotency_records
-                SET response_status = $2,
-                    response_body = $3::jsonb,
-                    expires_at = NOW() + INTERVAL '24 hours'
-              WHERE id = $1
-                AND response_status IS NULL`,
-            [claimedId, status, bodyJson],
-          );
-          if (updated.rowCount === 0) {
-            // Our placeholder expired and was reclaimed or swept: a retry may
-            // have executed the handler a second time. Make it visible.
-            logError(
-              'idempotency placeholder lost before store',
-              new Error(`placeholder ${claimedId} expired before the handler finished`),
-            );
-          }
-          return;
-        }
-        // No placeholder (the claim failed open). INSERT … ON CONFLICT DO
-        // NOTHING against whichever partial unique index matches
-        // (user_sub NULL → anon_key; NOT NULL → user_key); first write wins.
-        if (userSub === null) {
-          await client.query(
-            `INSERT INTO idempotency_records
-               (key, user_sub, route, request_hash, response_status, response_body)
-             VALUES ($1, NULL, $2, $3, $4, $5::jsonb)
-             ON CONFLICT (key) WHERE user_sub IS NULL DO NOTHING`,
-            [key, req.originalUrl, requestHash, status, bodyJson],
-          );
-        } else {
-          await client.query(
-            `INSERT INTO idempotency_records
-               (key, user_sub, route, request_hash, response_status, response_body)
-             VALUES ($1, $2, $3, $4, $5, $6::jsonb)
-             ON CONFLICT (key, user_sub) WHERE user_sub IS NOT NULL DO NOTHING`,
-            [key, userSub, req.originalUrl, requestHash, status, bodyJson],
-          );
-        }
-      }).catch((err) => logError('idempotency store failed', err as Error));
-    }
-
-    res.on('finish', finalize);
-    // A dropped connection fires `close` without `finish`. If the handler has
-    // already responded, store that; if it is still running, `capture` stores
-    // it later. Never release the placeholder here: the handler may yet
-    // commit, and releasing would let a retry execute it a second time.
-    res.on('close', () => {
-      closed = true;
-      if (captured !== null) {
-        finalize();
-      }
-    });
-
     next();
-  };
+  }
 }
 
 /** Purge expired idempotency rows. Intended to be called on an hourly cron. */

@@ -33,11 +33,13 @@ an optional `Idempotency-Key: <uuid-v4>` header. Middleware in
   response is stored, then replays it; past its wait budget it gets
   `409 idempotency_request_in_progress`. A non-2xx outcome drops the
   placeholder, so a waiting request then claims the key and runs. The
-  handler never runs twice — no double-spend — with two exceptions: the
-  claim query fails (storage outage; the request fails open, as before),
-  or a handler outlives the 5-minute placeholder, after which a retry
-  reclaims the key. The second case is logged
-  (`idempotency placeholder lost before store`). (Until PAN-519 the lock
+  handler never runs twice — no double-spend. If the claim query fails,
+  `required` routers (escrows, transactions) answer 503 instead of running
+  unguarded; the optional-key `trades` router fails open, as before. The
+  one remaining exception is a handler that outlives the 5-minute
+  placeholder: a retry then reclaims the key. Both sides log it
+  (`idempotency reclaimed an expired placeholder`,
+  `idempotency placeholder lost before store`). (Until PAN-519 the lock
   was released before the handler ran, so concurrent first-time requests
   both executed.)
 - **Canonical body hashing.** `method + originalUrl + canonical JSON`

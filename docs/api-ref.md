@@ -51,6 +51,15 @@ Contract:
   first is still running after the wait, the second gets
   `409 idempotency_request_in_progress` with `Retry-After: 1`; retry with the
   same key. If the first fails (4xx/5xx), the waiting request runs normally.
+  **Never rotate the key on `idempotency_request_in_progress`** — that sends a
+  second, distinct request. The 409 can last up to 5 minutes if the server
+  crashed mid-request.
+- **Storage outage**: on `/escrows` and `/transactions` the server answers
+  `503 service_unavailable` (`Retry-After: 5`) rather than run the request
+  unguarded; retry with the same key. On `/trades` the request runs without
+  idempotency protection.
+- **Limits**: a handler that runs longer than 5 minutes can be executed a
+  second time by a retry; the server logs it.
 
 Clients SHOULD generate a fresh UUID v4 per logical operation and reuse it
 across all network-retry attempts of that operation.

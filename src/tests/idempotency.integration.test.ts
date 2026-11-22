@@ -381,6 +381,71 @@ describe('idempotency middleware (integration)', function integration() {
     expect(state.executions).to.equal(2);
   });
 
+  it('stores the response when the client disconnects mid-handler', async () => {
+    const g = gate();
+    const state = freshState({ beforeResponse: g.hook });
+    const app = createIdempotencyApp(state);
+    const key = randomUUID();
+    const body = { amount: '1' };
+
+    // supertest's timeout aborts the socket while the handler is gated.
+    const aborted = request(app)
+      .post('/mutation')
+      .set('Idempotency-Key', key)
+      .send(body)
+      .timeout(100)
+      .then(
+        () => 'responded',
+        () => 'aborted',
+      );
+    await g.entered;
+    expect(await aborted).to.equal('aborted');
+
+    g.release();
+    const rows = await waitForStored(key);
+    expect(rows).to.have.lengthOf(1);
+    expect(rows[0].response_status).to.equal(200);
+
+    const retry = await request(app).post('/mutation').set('Idempotency-Key', key).send(body);
+    expect(retry.headers['idempotent-replayed']).to.equal('true');
+    expect(state.executions).to.equal(1);
+  });
+
+  it('a waiter whose client disconnects never runs the handler', async () => {
+    const g = gate();
+    const state = freshState({
+      responseStatus: 400,
+      responseBody: { error: 'bad_input' },
+      beforeResponse: g.hook,
+    });
+    const app = createIdempotencyApp(state);
+    const key = randomUUID();
+    const body = { amount: '1' };
+
+    const req1 = request(app)
+      .post('/mutation')
+      .set('Idempotency-Key', key)
+      .send(body)
+      .then((r) => r);
+    await g.entered;
+    const waiter = request(app)
+      .post('/mutation')
+      .set('Idempotency-Key', key)
+      .send(body)
+      .timeout(100)
+      .then(
+        () => 'responded',
+        () => 'aborted',
+      );
+    expect(await waiter).to.equal('aborted');
+
+    // The 400 releases the placeholder; a live waiter would now claim it.
+    g.release();
+    await req1;
+    await new Promise((r) => setTimeout(r, 300));
+    expect(state.executions).to.equal(1);
+  });
+
   it('reclaims a key whose placeholder expired (orphaned by a crash)', async () => {
     const state = freshState();
     const app = createIdempotencyApp(state);

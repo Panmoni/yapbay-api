@@ -7,7 +7,9 @@
 set -euo pipefail
 
 HOOKS_SRC_DIR="$(cd "$(dirname "$0")" && pwd)/git-hooks"
-HOOKS_DEST_DIR=".git/hooks"
+# Ask git for the hooks dir so linked worktrees (where .git is a file) and
+# core.hooksPath both resolve correctly.
+HOOKS_DEST_DIR=$(git rev-parse --git-path hooks 2>/dev/null) || exit 0
 
 if [ ! -d "$HOOKS_DEST_DIR" ]; then
   # Not a full git checkout — nothing to do.

@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# pre-commit hook: run Biome on staged files only, via lint-staged
+# (config in package.json "lint-staged").
+#
+# Install with:  pnpm run hooks:install
+# Bypass with:   git commit --no-verify   (use sparingly; will not pass CI)
+
+set -euo pipefail
+
+pnpm exec lint-staged

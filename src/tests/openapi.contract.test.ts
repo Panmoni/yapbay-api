@@ -175,7 +175,8 @@ describe('OpenAPI contract', () => {
 
   it('no source file sends a legacy `{ error: <string> }` body', () => {
     // Every error goes through AppError / sendAppError so it carries a code.
-    const legacy = /\.json\(\s*\{\s*(success:\s*false,\s*)?error:\s*[^{\s]/;
+    // Matches `error: 'text'`, `error: someVar`, and the `{ error }` shorthand.
+    const legacy = /\.json\(\s*\{\s*(success:\s*false,\s*)?error(:\s*[^{\s]|\s*[,}])/;
     const offenders = walkSrc(SRC_DIR).filter((f) => legacy.test(readFileSync(f, 'utf8')));
     expect(offenders, 'files with legacy error bodies').to.deep.equal([]);
   });

@@ -17,7 +17,7 @@ export const ERROR_CODES = [
   'invalid_state_transition',
   'missing_idempotency_key',
   'invalid_idempotency_key',
-  // 401 / 403 — identity and access
+  // identity and access (mostly 401 / 403)
   'unauthorized',
   'forbidden',
   'wallet_claim_missing',

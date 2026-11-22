@@ -21,7 +21,6 @@ export interface ErrorResponseOptions {
   message: string;
   requestId?: string;
   retryAfter?: number;
-  statusCode?: number;
 }
 
 /**
@@ -99,7 +98,7 @@ export function sendErrorResponse(
   message: string,
   options?: { retryAfter?: number },
 ): void {
-  res.status(statusCode).json(createErrorResponse(req, { code, message, statusCode, ...options }));
+  res.status(statusCode).json(createErrorResponse(req, { code, message, ...options }));
 }
 
 /**

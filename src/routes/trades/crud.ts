@@ -63,7 +63,7 @@ router.post(
         );
 
         if (offerRows.rows.length === 0) {
-          throw Object.assign(new Error('Offer not found or locked'), { statusCode: 404 });
+          throw new AppError(404, 'not_found', 'Offer not found or locked');
         }
 
         const leg1Offer = offerRows.rows[0];
@@ -75,7 +75,7 @@ router.post(
             : decimalMath.parse(leg1_crypto_amount);
 
         if (amountStr === null) {
-          throw Object.assign(new Error('Invalid crypto amount'), { statusCode: 400 });
+          throw new AppError(400, 'invalid_amount', 'Invalid crypto amount');
         }
 
         const newTotalAvailable = decimalMath.subtract(leg1Offer.total_available_amount, amountStr);
@@ -83,9 +83,7 @@ router.post(
         const minAmountStr = String(leg1Offer.min_amount);
 
         if (decimalMath.compare(newTotalAvailable, '0') < 0) {
-          throw Object.assign(new Error('Insufficient available amount for this trade'), {
-            statusCode: 400,
-          });
+          throw new AppError(400, 'invalid_amount', 'Insufficient available amount for this trade');
         }
 
         const isSeller = leg1Offer.offer_type === 'SELL';

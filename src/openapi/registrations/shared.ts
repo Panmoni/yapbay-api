@@ -50,6 +50,15 @@ const errorResponse = z
         .optional()
         .openapi({ description: 'Offending columns on database constraint errors.' }),
     }),
+    rate_limit: z
+      .object({
+        limit: z.number().int(),
+        remaining: z.number().int(),
+        reset: z.number().int(),
+        retry_after: z.number().int(),
+      })
+      .optional()
+      .openapi({ description: 'Present on `rate_limit_exceeded` (429).' }),
   })
   .openapi({
     description: 'Standard error envelope.',

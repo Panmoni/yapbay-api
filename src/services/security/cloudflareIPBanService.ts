@@ -7,6 +7,7 @@
  */
 
 import pool from '../../db';
+import { AdvisoryLockNamespace, acquireXactLock } from '../../utils/advisoryLock';
 import { CloudflareAPIService } from './cloudflareAPIService';
 import {
   createBan,
@@ -177,7 +178,7 @@ export const CloudflareIPBanService = {
       await client.query('BEGIN');
 
       // Advisory lock scoped to this transaction — serialises per /24
-      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [cidr]);
+      await acquireXactLock(client, AdvisoryLockNamespace.CloudflareSubnetBan, cidr);
 
       // Re-check inside the lock — another thread may have already escalated
       const subnetCheck = await client.query(

@@ -9,6 +9,11 @@ import {
 import type { PoolClient } from 'pg';
 import idlJson from '../contracts/solana/idl.json';
 import pool from '../db';
+import {
+  AdvisoryLockNamespace,
+  releaseSessionLock,
+  tryAcquireSessionLock,
+} from '../utils/advisoryLock';
 
 /**
  * Solana escrow auto-cancel: finds expired escrows on one Solana network and
@@ -48,9 +53,6 @@ export const ASSOCIATED_TOKEN_PROGRAM_ID = anchorUtils.token.ASSOCIATED_PROGRAM_
 
 /** getMultipleAccountsInfo accepts at most 100 keys per call. */
 const MAX_ACCOUNTS_PER_RPC = 100;
-
-/** Advisory-lock namespace for the per-network auto-cancel run. */
-const AUTO_CANCEL_LOCK_NAMESPACE = 334_001;
 
 const U64_MAX = 2n ** 64n - 1n;
 
@@ -789,11 +791,19 @@ export async function runSolanaAutoCancel(
   lockClient.on('error', onError);
   let lockSessionBad = false;
   try {
-    const { rows } = await lockClient.query('SELECT pg_try_advisory_lock($1, $2) AS locked', [
-      AUTO_CANCEL_LOCK_NAMESPACE,
-      cfg.networkId,
-    ]);
-    if (!rows[0].locked) {
+    let locked: boolean;
+    try {
+      locked = await tryAcquireSessionLock(
+        lockClient,
+        AdvisoryLockNamespace.SolanaAutoCancel,
+        cfg.networkId,
+      );
+    } catch (error) {
+      // The server may have granted the lock before the reply was lost.
+      lockSessionBad = true;
+      throw error;
+    }
+    if (!locked) {
       summary.skippedLocked = true;
       console.log(
         `[EscrowMonitor] Solana auto-cancel already running for network ${cfg.networkId}; skipping`,
@@ -819,11 +829,12 @@ export async function runSolanaAutoCancel(
       }
     } finally {
       try {
-        const { rows: unlocked } = await lockClient.query(
-          'SELECT pg_advisory_unlock($1, $2) AS unlocked',
-          [AUTO_CANCEL_LOCK_NAMESPACE, cfg.networkId],
+        const unlocked = await releaseSessionLock(
+          lockClient,
+          AdvisoryLockNamespace.SolanaAutoCancel,
+          cfg.networkId,
         );
-        if (!unlocked[0].unlocked) {
+        if (!unlocked) {
           lockSessionBad = true;
           console.error(
             `[EscrowMonitor] Advisory lock for network ${cfg.networkId} was not held at unlock`,

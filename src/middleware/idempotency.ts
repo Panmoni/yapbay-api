@@ -11,7 +11,7 @@
 // Correctness guarantees (from review fixes):
 // - Cache rows are scoped to `(key, user_sub)` so one user cannot read
 //   another user's cached response.
-// - A pg advisory lock (txn-scoped, keyed on sha256(key||user_sub)) serializes
+// - A pg advisory lock (txn-scoped, keyed on key||user_sub) serializes
 //   concurrent same-key requests — the second request waits, then sees the
 //   committed cache row and replays. No double-execution.
 // - Only 2xx responses are cached. 4xx/5xx replays re-execute so clients can
@@ -29,6 +29,7 @@ import type { NextFunction, Response } from 'express';
 import { withTransaction } from '../db';
 import { logError, logger } from '../logger';
 import { idempotencyCacheHits } from '../metrics';
+import { AdvisoryLockNamespace, acquireXactLock } from '../utils/advisoryLock';
 import { AppError } from '../utils/appError';
 import { sendAppError } from '../utils/errorResponse';
 import type { AuthenticatedRequest } from './auth';
@@ -66,19 +67,6 @@ function canonicalize(value: unknown): string {
 function hashRequest(method: string, url: string, body: unknown): string {
   const payload = `${method}\n${url}\n${canonicalize(body ?? null)}`;
   return createHash('sha256').update(payload).digest('hex');
-}
-
-/**
- * Convert `key || user_sub` to two 32-bit ints for pg_advisory_xact_lock(int,int).
- * Tied to the transaction so the lock auto-releases on COMMIT/ROLLBACK —
- * no risk of holding the lock past the request.
- */
-function lockKeys(key: string, userSub: string | null): [number, number] {
-  const digest = createHash('sha256')
-    .update(`${key}\0${userSub ?? ''}`)
-    .digest();
-  // Signed 32-bit ints per pg advisory lock signature.
-  return [digest.readInt32BE(0), digest.readInt32BE(4)];
 }
 
 /**
@@ -127,7 +115,7 @@ export function idempotency(options: IdempotencyOptions = {}) {
     // Use originalUrl (includes :id params + query string) — req.route is
     // undefined at router-level middleware.
     const requestHash = hashRequest(req.method, req.originalUrl, req.body);
-    const [lockA, lockB] = lockKeys(key, userSub);
+    const lockKey = `${key}\0${userSub ?? ''}`;
 
     // Single pg transaction: acquire advisory lock, check cache, optionally
     // proceed to execute handler. The lock ensures two concurrent identical
@@ -136,7 +124,7 @@ export function idempotency(options: IdempotencyOptions = {}) {
     let cached: CachedRecord | null = null;
     try {
       await withTransaction(async (client) => {
-        await client.query('SELECT pg_advisory_xact_lock($1, $2)', [lockA, lockB]);
+        await acquireXactLock(client, AdvisoryLockNamespace.Idempotency, lockKey);
         const lookup = await client.query<CachedRecord>(
           `SELECT response_status, response_body, request_hash
              FROM idempotency_records

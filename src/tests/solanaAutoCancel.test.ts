@@ -19,6 +19,7 @@ import {
   type OnchainEscrow,
   runSolanaAutoCancel,
 } from '../services/solanaAutoCancel';
+import { AdvisoryLockNamespace, tryAcquireSessionLock } from '../utils/advisoryLock';
 import { createTestAccount, createTestOffer, createTestTrade } from './utils/solanaTestUtils';
 
 // No test here talks to a real cluster: the Connection is a stub that records
@@ -617,13 +618,15 @@ describe('Solana auto-cancel: monitor run against the DB', () => {
     await seedEscrow(conn, { depositDeadline: nowSec - 5 * HOUR });
     const holder = await pool.connect();
     try {
-      await holder.query('SELECT pg_advisory_lock(334001, $1)', [networkId]);
+      expect(
+        await tryAcquireSessionLock(holder, AdvisoryLockNamespace.SolanaAutoCancel, networkId),
+      ).to.equal(true);
       const summary = await run(conn);
       expect(summary.skippedLocked).to.equal(true);
       expect(conn.sent).to.have.length(0);
     } finally {
-      await holder.query('SELECT pg_advisory_unlock(334001, $1)', [networkId]);
-      holder.release();
+      // Destroying the session frees its lock; no unlock call needed.
+      holder.release(true);
     }
   });
 });

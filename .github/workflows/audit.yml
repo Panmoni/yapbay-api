@@ -31,24 +31,16 @@ jobs:
 
       - uses: ./.github/actions/setup
 
-      - name: pnpm audit (moderate+)
+      - name: pnpm audit gate (moderate+)
         id: pnpm_audit
-        # npm retired the quick-audit endpoint in 2026 (HTTP 410). pnpm 10.x
-        # still calls it, so a raw exit-1 can mean either "real vulns found"
-        # or "upstream endpoint is gone". Tease them apart so the scheduled
-        # run doesn't open a bogus [security] issue every night until pnpm
-        # ships the bulk-advisory endpoint.
+        # scripts/security/audit-gate.ts runs `pnpm audit --json`, applies the
+        # accepted-risk allowlist (scripts/security/audit-allowlist.json) and
+        # fails on any unlisted moderate+ advisory or expired allowlist entry.
+        # It also handles the retired quick-audit endpoint (HTTP 410) as a
+        # warning, not a finding.
         run: |
           set -o pipefail
-          if pnpm audit --audit-level moderate | tee pnpm-audit.txt; then
-            exit 0
-          fi
-          if grep -q "ERR_PNPM_AUDIT_BAD_RESPONSE" pnpm-audit.txt; then
-            echo "::warning::pnpm audit endpoint unreachable (upstream 410 / retired endpoint)"
-            echo "This is not a vulnerability finding. Skipping until pnpm upgrades."
-            exit 0
-          fi
-          exit 1
+          pnpm run -s audit:gate --audit-level moderate | tee pnpm-audit.txt
 
       # On failure, open a GitHub issue tagged [security]. GitHub's
       # notification system emails me@georgedonnelly.com when the configured
@@ -96,10 +88,11 @@ jobs:
               '```',
               ``,
               `Fix by either:`,
-              `- upgrading the parent package, or`,
-              `- pinning a patched transitive via \`pnpm.overrides\` in \`package.json\`.`,
+              `- upgrading the parent package,`,
+              `- pinning a patched transitive via \`pnpm.overrides\` in \`package.json\`, or`,
+              `- for an advisory with no fix, adding a dated entry to \`scripts/security/audit-allowlist.json\`.`,
               ``,
-              `Close this issue once \`pnpm audit --audit-level moderate\` is clean.`,
+              `Close this issue once \`pnpm run audit:gate\` passes.`,
             ].join('\n');
 
             // Avoid duplicate issues: search for an open one with the same title.

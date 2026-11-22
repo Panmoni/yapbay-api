@@ -1,11 +1,46 @@
 # Dependency security tooling
 
-Three layers of defense against vulnerable dependencies:
+Four layers of defense against vulnerable dependencies:
+
+## 0. Dependabot
+
+[.github/dependabot.yml](../../.github/dependabot.yml) opens weekly update PRs for
+npm packages and the Containerfile base images. Minor and patch bumps are grouped
+into one PR per ecosystem; each major bump gets its own PR. Nothing auto-merges.
+
+## Audit gate and accepted-risk allowlist
+
+Every audit layer below runs `pnpm run audit:gate` ([audit-gate.ts](audit-gate.ts)),
+not raw `pnpm audit`. The gate runs `pnpm audit --json` and fails on any advisory at
+or above the threshold (default `moderate`) that is not in
+[audit-allowlist.json](audit-allowlist.json).
+
+Allowlist an advisory only when no fix exists (no patched version, no safe
+`pnpm.overrides` pin). Each entry needs all three fields:
+
+```json
+{
+  "entries": [
+    {
+      "id": "GHSA-xxxx-xxxx-xxxx",
+      "reason": "No patched release; the vulnerable code path is unused because ...",
+      "expires": "2027-01-31"
+    }
+  ]
+}
+```
+
+- `id` is the GitHub advisory id from the audit output.
+- `expires` is the last day the entry is valid (UTC). After it, the gate fails until
+  the entry is re-assessed: renewed with a new date and reason, or removed.
+- An entry that matches no current advisory prints a warning; remove it.
+
+Tests: `scripts/security/audit-gate.test.ts`, run by `pnpm test`.
 
 ## 1. Pre-push hook (local)
 
-Runs `pnpm audit --audit-level moderate` before every `git push`. Blocks pushes if
-moderate or higher vulnerabilities are present.
+Runs `pnpm run audit:gate --audit-level moderate` before every `git push`. Blocks
+pushes on moderate or higher advisories not on the allowlist.
 
 Install once:
 ```bash
@@ -16,7 +51,8 @@ Bypass (sparingly): `git push --no-verify`
 
 ## 2. GitHub Actions (CI)
 
-[.github/workflows/audit.yml](../../.github/workflows/audit.yml) runs `pnpm audit`
+[.github/workflows/audit.yml](../../.github/workflows/audit.yml) and the CI
+workflow run the audit gate
 on:
 - every push to `main`
 - every pull request

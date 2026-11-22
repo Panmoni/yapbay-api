@@ -30,6 +30,7 @@
     "lint:shell": "bash scripts/lint-shell.sh",
     "check:coercion": "bash scripts/check-amount-coercion.sh",
     "check:migrations": "node scripts/check-migration-names.js",
+    "audit:gate": "ts-node scripts/security/audit-gate.ts",
     "hooks:install": "bash scripts/install-hooks.sh",
     "format": "biome format .",
     "format:write": "biome format --write .",

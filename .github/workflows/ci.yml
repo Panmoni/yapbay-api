@@ -33,9 +33,10 @@ jobs:
         run: pnpm exec tsc --noEmit
 
       # Required on every PR. The pre-push hook runs the same check locally,
-      # but CI is the authoritative gate. Raise to `high` if too noisy.
+      # but CI is the authoritative gate. Accepted, unfixable advisories go in
+      # scripts/security/audit-allowlist.json (id, reason, expiry date).
       - name: Dependency audit
-        run: pnpm audit --audit-level moderate
+        run: pnpm run -s audit:gate --audit-level moderate
 
       # Financial-safety guard: fails the build if any code under
       # src/routes, src/schemas, or src/middleware applies Number()/parseFloat

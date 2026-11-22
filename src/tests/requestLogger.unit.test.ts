@@ -23,6 +23,9 @@ function buildApp(logBody = false) {
     res.cookie('session', 'cookie-secret-value');
     res.status(201).json({ ok: true });
   });
+  app.get('/hang', () => {
+    // Never responds; the client aborts.
+  });
   app.get('/boom', (_req, res) => {
     res.status(503).end();
   });
@@ -84,5 +87,22 @@ describe('requestLogger (pino-http)', () => {
     const { app, lines } = buildApp();
     await request(app).get('/boom').expect(503);
     expect(JSON.parse(lines[0]).level).to.equal(50);
+  });
+
+  it('logs an aborted request at warn level, not info', async () => {
+    const { app, lines } = buildApp();
+    let aborted = false;
+    try {
+      await request(app).get('/hang').timeout(100);
+    } catch {
+      aborted = true;
+    }
+    expect(aborted).to.equal(true);
+    for (let i = 0; i < 50 && lines.length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    const entry = JSON.parse(lines[0]);
+    expect(entry.msg).to.equal('request aborted');
+    expect(entry.level).to.equal(40);
   });
 });

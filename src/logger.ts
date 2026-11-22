@@ -118,9 +118,14 @@ export const createRequestLogger = (baseLogger: Logger, logBody = env.LOG_BODY) 
       const body = (req as Request).body;
       return logBody && body !== undefined ? { body } : {};
     },
-    customLogLevel: (_req, res, err) => {
+    customLogLevel: (req, res, err) => {
       if (err || res.statusCode >= 500) {
         return 'error';
+      }
+      // Client disconnect or socket timeout: pino-http logs "request aborted"
+      // with the default 200 status, which must not read as healthy traffic.
+      if (!res.writableEnded || req.readableAborted) {
+        return 'warn';
       }
       return res.statusCode >= 400 ? 'warn' : 'info';
     },

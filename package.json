@@ -167,11 +167,10 @@
   },
   "lint-staged": {
     "*.{js,ts,tsx,jsx}": [
-      "biome format --write",
-      "biome check --write"
+      "biome check --write --no-errors-on-unmatched"
     ],
-    "*.{json,jsonc,md}": [
-      "biome format --write"
+    "*.{json,jsonc}": [
+      "biome format --write --no-errors-on-unmatched"
     ]
   }
 }

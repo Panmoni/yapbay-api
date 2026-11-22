@@ -305,8 +305,8 @@ async function startServer(): Promise<void> {
   app.use(enforceHTTPS);
 
   // ── 9. Logging ─────────────────────────────────────────────────────────
-  // One JSON line per request from pino-http (method, url, path, status,
-  // responseTime, requestId), redacted by the shared logger rules.
+  // One JSON line per request from pino-http: req.id (X-Request-Id), method,
+  // path, status and responseTime. No headers, IP or query string.
   app.use(requestLogger);
 
   // ── 10. Compression ────────────────────────────────────────────────────

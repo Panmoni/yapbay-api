@@ -2,6 +2,7 @@
   "_comment": "Coverage profile, run by `pnpm test:coverage` under c8 (.c8rc.json). Covers the suites CI requires: pure unit tests, property, contract and Postgres integration tests. Excludes the legacy Solana suites that need live devnet (see tests-legacy in ci.yml), so the coverage numbers stay deterministic. Needs a *_test database like the integration profile; setup.ts enforces it.",
   "require": ["ts-node/register", "src/tests/setup.ts"],
   "spec": [
+    "src/tests/**/*.unit.test.ts",
     "src/tests/**/*.property.test.ts",
     "src/tests/**/*.contract.test.ts",
     "src/tests/**/*.integration.test.ts",

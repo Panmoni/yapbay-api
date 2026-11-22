@@ -1,0 +1,19 @@
+{
+  "all": true,
+  "src": ["src"],
+  "include": ["src/**/*.ts"],
+  "exclude": [
+    "src/tests/**",
+    "src/**/*.d.ts",
+    "src/contracts/solana/tests.ts",
+    "src/celo.ts"
+  ],
+  "extension": [".ts"],
+  "reporter": ["text-summary", "html", "lcov", "json-summary"],
+  "reports-dir": "coverage",
+  "check-coverage": true,
+  "lines": 20,
+  "branches": 60,
+  "functions": 31,
+  "statements": 20
+}

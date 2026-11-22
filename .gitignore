@@ -19,3 +19,6 @@ package-lock.json
 
 # TypeScript incremental build cache — machine-specific, regenerated per build.
 tsconfig.tsbuildinfo
+
+# c8 coverage output (pnpm test:coverage)
+coverage/

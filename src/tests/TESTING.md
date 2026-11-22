@@ -19,6 +19,14 @@ Note that `.env`, `.env.<NODE_ENV>` and `.env.local` are loaded with override, s
 
 The guard runs for every Mocha entrypoint that loads `.mocharc.json` or `.mocharc.integration.json` (`npm test`, `npm run test:integration`, `npm run test:blockchain`), and for `npm run test:deadline` and `npm run test:escrow-monitoring`. Profiles run with `--no-config` (`test:property`, `test:contract`, Stryker) skip it and must not touch the DB.
 
+## Coverage
+
+`pnpm test:coverage` runs the CI-required suites under [c8](https://github.com/bcoe/c8): pure unit tests, property tests, the OpenAPI contract test and the Postgres integration tests (`.mocharc.coverage.json`). The legacy Solana suites stay out because they need live devnet. It needs the same `_test` database as the integration profile, prints a summary and writes `coverage/` (HTML, lcov, `coverage-summary.json`).
+
+- **Thresholds** live in `.c8rc.json` and sit just below the measured baseline. The run fails below them. Raise them as coverage grows; never lower them to make a PR pass.
+- **Changed-files gate.** After the coverage run, `pnpm check:changed-coverage --base <ref>` fails when a `src/` file the branch added or modified has zero coverage: no line covered, or functions that no test calls. Type-only files are skipped. CI runs it in the `tests-integration` job against the PR base, and uploads `coverage/` as the `coverage-report` artifact.
+- **Local runs.** `src/config/env.ts` loads `.env` with `override: true`, so a local `.env` replaces the `POSTGRES_URL` you export, and the guard above then refuses to run. Run from a checkout with no `.env`, or point `.env.local` at the test DB.
+
 
 ## Table of Contents
 

@@ -7,6 +7,7 @@
     "src/tests/**/*.integration.test.ts",
     "src/tests/schemas/**/*.test.ts",
     "src/tests/pgError.test.ts",
+    "src/tests/errorHandler.test.ts",
     "src/tests/changedFilesCoverage.test.ts"
   ],
   "timeout": 30000,

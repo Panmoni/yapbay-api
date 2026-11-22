@@ -1,3 +1,5 @@
+/// <reference path="../express.d.ts" />
+// ts-node (mocha) compiles per file and misses the req.requestId augmentation without this.
 import { randomUUID } from 'node:crypto';
 import type { Request, Response } from 'express';
 import type { ZodError, ZodIssue } from 'zod';

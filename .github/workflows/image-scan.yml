@@ -1,0 +1,90 @@
+name: Image Scan
+
+# Container-image security: builds the image from `Containerfile`, writes a
+# CycloneDX SBOM, and gates on fixable HIGH/CRITICAL CVEs with Trivy.
+# Companion to `security-scan.yml` (source: Semgrep + gitleaks) and
+# `audit.yml` (npm dependency CVEs). This is the only check that sees
+# OS packages in the base layer and anything else baked into the image.
+#
+# Production images are built on tucker by scripts/deploy-remote.sh from the
+# same commit a push to main builds here, so the SBOM artifact from the
+# push-to-main run describes what deployed.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-scan-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: yapbay-api:ci-${{ github.sha }}
+  # Pin exactly; bump deliberately. The binary is checksum-verified below
+  # instead of using aquasecurity/trivy-action, whose tags were hijacked in
+  # the March 2026 supply-chain compromise.
+  TRIVY_VERSION: 0.76.2
+
+jobs:
+  scan:
+    name: Build, SBOM, Trivy gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      # BuildKit is the default builder on the runner's Docker, which the
+      # Containerfile's RUN --mount=type=cache lines require.
+      - name: Build image
+        run: docker build -f Containerfile -t "$IMAGE" .
+
+      - name: Install Trivy
+        run: |
+          set -euo pipefail
+          base="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"
+          tarball="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          # Keep the upstream filename so the checksum line matches on disk.
+          curl -fsSL -o "${tarball}" "${base}/${tarball}"
+          curl -fsSL -o checksums.txt "${base}/trivy_${TRIVY_VERSION}_checksums.txt"
+          grep " ${tarball}\$" checksums.txt | sha256sum -c -
+          tar -xzf "${tarball}" trivy
+          sudo mv trivy /usr/local/bin/trivy
+          trivy --version
+
+      # SBOM comes before the gate so a red scan still leaves the inventory
+      # to inspect. Covers OS packages and every node_modules package.
+      - name: Generate SBOM (CycloneDX)
+        run: trivy image --quiet --format cyclonedx --output sbom.cdx.json "$IMAGE"
+
+      - name: Upload SBOM
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-${{ github.sha }}
+          path: sbom.cdx.json
+          if-no-files-found: error
+          retention-days: 90
+
+      # Gate: HIGH/CRITICAL with a fix available, in what only the image
+      # carries — OS packages and any tooling baked into the base layer.
+      # Unfixed findings are skipped: nothing to act on until upstream ships
+      # a fix. /app/node_modules is skipped because those packages come from
+      # pnpm-lock.yaml, which `pnpm audit` already gates (ci.yml, audit.yml);
+      # gating them twice would keep this check red over the same findings
+      # and hide a new base-layer CVE behind them. The SBOM above still
+      # lists every app package.
+      - name: Trivy vulnerability gate
+        run: |
+          trivy image \
+            --scanners vuln \
+            --severity HIGH,CRITICAL \
+            --ignore-unfixed \
+            --skip-dirs /app/node_modules \
+            --exit-code 1 \
+            --format table \
+            "$IMAGE"

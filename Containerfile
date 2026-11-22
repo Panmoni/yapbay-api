@@ -54,6 +54,15 @@ COPY package.json pnpm-lock.yaml .npmrc ./
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store,sharing=shared \
     pnpm install --frozen-lockfile --shamefully-hoist --prod
 
+# Drop the package managers once the install is done. Nothing in the running
+# container calls npm or pnpm (it runs `node dist/server.js`; migrations run
+# on the host), and their vendored dependencies carry fixable HIGH/CRITICAL
+# CVEs that would hold the Trivy gate in .github/workflows/image-scan.yml red:
+# the npm CLI bundled with the base image, and the pnpm release corepack
+# cached under /root/.cache/node/corepack.
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx \
+        /root/.cache/node/corepack
+
 # Copy built files from builder stage
 COPY --from=builder /app/dist ./dist
 

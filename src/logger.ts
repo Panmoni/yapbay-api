@@ -50,7 +50,6 @@ export const redactOptions = {
     'req.headers.authorization',
     'req.headers.cookie',
     'req.headers["x-api-key"]',
-    'res.headers["set-cookie"]',
     'headers.authorization',
     'headers.cookie',
     'headers["x-api-key"]',
@@ -91,25 +90,33 @@ export const logger = pino({
 });
 
 /**
- * Build the request-logging middleware: one JSON line per request (method,
- * url, path, status, responseTime in ms, requestId) via pino-http.
- * `requestIdMiddleware` must run first so `req.requestId` is set. Header
- * redaction comes from the base logger's `redact` rules. Bodies are NOT
- * logged unless LOG_BODY=1 (dev only).
+ * Build the request-logging middleware: one JSON line per request via
+ * pino-http, carrying `req.id` (the X-Request-Id), `req.method`, `req.path`,
+ * `res.statusCode` and `responseTime` (ms). `requestIdMiddleware` must run
+ * first so `req.requestId` is set.
+ *
+ * The serializers are allowlists: headers, client IP and the query string
+ * are never logged (ADR 0004 — no PII in logs, and query strings can carry
+ * tokens). Bodies are NOT logged unless LOG_BODY=1 (dev only); the shared
+ * `redact` rules then mask secret-bearing body fields.
  */
 export const createRequestLogger = (baseLogger: Logger, logBody = env.LOG_BODY) =>
   pinoHttp({
     logger: baseLogger,
     genReqId: (req) => (req as Request).requestId ?? randomUUID(),
+    serializers: {
+      req: (req: { id: unknown; method: string; url?: string }) => ({
+        id: req.id,
+        method: req.method,
+        path: (req.url ?? '').split('?')[0],
+      }),
+      res: (res: { statusCode: number }) => ({ statusCode: res.statusCode }),
+    },
+    // customProps runs at request start and again on finish; express.json has
+    // parsed the body only by the second call, so `body` binds once.
     customProps: (req) => {
-      const r = req as Request;
-      const props: Record<string, unknown> = { requestId: r.requestId, path: r.path };
-      // customProps runs at request start and again on finish; the body is
-      // parsed only by the second call.
-      if (logBody && r.body !== undefined) {
-        props.body = r.body;
-      }
-      return props;
+      const body = (req as Request).body;
+      return logBody && body !== undefined ? { body } : {};
     },
     customLogLevel: (_req, res, err) => {
       if (err || res.statusCode >= 500) {

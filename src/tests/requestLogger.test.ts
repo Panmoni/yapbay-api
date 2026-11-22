@@ -32,26 +32,29 @@ function buildApp(logBody = false) {
 describe('requestLogger (pino-http)', () => {
   it('logs one JSON line with method, path, status, latency and request id', async () => {
     const { app, lines } = buildApp();
-    await request(app).post('/echo?x=1').set('X-Request-Id', 'req-abc-123').send({}).expect(201);
+    await request(app)
+      .post('/echo?token=query-secret')
+      .set('X-Request-Id', 'req-abc-123')
+      .send({})
+      .expect(201);
 
     expect(lines).to.have.length(1);
     const entry = JSON.parse(lines[0]);
-    expect(entry.requestId).to.equal('req-abc-123');
-    expect(entry.req.id).to.equal('req-abc-123');
-    expect(entry.req.method).to.equal('POST');
-    expect(entry.path).to.equal('/echo');
-    expect(entry.res.statusCode).to.equal(201);
+    expect(entry.req).to.deep.equal({ id: 'req-abc-123', method: 'POST', path: '/echo' });
+    expect(entry.res).to.deep.equal({ statusCode: 201 });
+    expect(lines[0]).to.not.include('query-secret');
     expect(entry.responseTime).to.be.a('number');
     expect(entry.level).to.equal(30);
   });
 
-  it('redacts auth headers, cookies, api keys and secret body fields', async () => {
+  it('never logs headers, cookies, client IP or secret body fields', async () => {
     const { app, lines } = buildApp(true);
     await request(app)
       .post('/echo')
       .set('Authorization', 'Bearer super-secret-jwt')
       .set('Cookie', 'session=cookie-secret-in')
       .set('X-Api-Key', 'api-key-secret')
+      .set('User-Agent', 'ua-pii-value')
       .send({ password: 'pw-secret', privateKey: 'pk-secret', amount: '5' })
       .expect(201);
 
@@ -61,17 +64,19 @@ describe('requestLogger (pino-http)', () => {
       'cookie-secret-in',
       'cookie-secret-value',
       'api-key-secret',
+      'ua-pii-value',
       'pw-secret',
       'pk-secret',
     ]) {
       expect(raw).to.not.include(secret);
     }
+    expect(raw).to.not.include('remoteAddress');
+    // Each key appears once even though customProps binds again on finish.
+    expect(raw.match(/"body"/g)).to.have.length(1);
     const entry = JSON.parse(lines[0]);
-    expect(entry.req.headers.authorization).to.equal('***REDACTED***');
-    expect(entry.req.headers.cookie).to.equal('***REDACTED***');
-    expect(entry.req.headers['x-api-key']).to.equal('***REDACTED***');
-    expect(entry.res.headers['set-cookie']).to.equal('***REDACTED***');
+    expect(entry.req).to.not.have.property('headers');
     expect(entry.body.password).to.equal('***REDACTED***');
+    expect(entry.body.privateKey).to.equal('***REDACTED***');
     expect(entry.body.amount).to.equal('5');
   });
 

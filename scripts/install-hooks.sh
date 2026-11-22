@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Install repo-managed git hooks into .git/hooks.
+# Install repo-managed git hooks into the repo's hooks dir (as resolved by
+# git, so linked worktrees and core.hooksPath work).
 # Safe to run from any environment (CI, Docker build, fresh clone):
-# silently exits 0 if .git/hooks is missing (e.g. shallow/tarball checkouts,
+# silently exits 0 if git or the hooks dir is missing (e.g. shallow/tarball checkouts,
 # container builds where .git is not copied, pnpm store hydration, etc.).
 
 set -euo pipefail

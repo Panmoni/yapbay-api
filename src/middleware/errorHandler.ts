@@ -1,6 +1,6 @@
 import type { NextFunction, Request, Response } from 'express';
 import { ZodError } from 'zod';
-import { logError } from '../logger';
+import { logError, logger } from '../logger';
 import { AppError } from '../utils/appError';
 import { sendAppError, sendErrorResponse, sendValidationError } from '../utils/errorResponse';
 import { mapPgError } from '../utils/pgError';
@@ -33,7 +33,8 @@ function sendMappedPgError(
 /**
  * Map any thrown value onto a response:
  *
- * - `AppError` → its own status, code, and message (logged only when 5xx)
+ * - `AppError` → its own status, code, and message (5xx logged as errors,
+ *   4xx as warnings)
  * - PostgreSQL driver error → the whitelisted mapping from `mapPgError`
  * - anything else → 500 `internal_error` with a generic message. The raw
  *   error message is logged, never sent: it can carry SQL, file paths, or
@@ -43,6 +44,13 @@ function sendHandledError(err: unknown, req: Request, res: Response, context: st
   if (err instanceof AppError) {
     if (err.status >= 500) {
       logError(context, err);
+    } else {
+      // Expected client error, but still a server-side trace: e.g. a trade
+      // rejected inside the offer lock is the only sign of concurrent depletion.
+      logger.warn(
+        { code: err.code, status: err.status, request_id: req.requestId },
+        `${context}: ${err.message}`,
+      );
     }
     sendAppError(req, res, err);
     return;

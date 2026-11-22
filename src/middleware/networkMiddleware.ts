@@ -49,6 +49,7 @@ export async function requireNetwork(
         req,
         res,
         new AppError(400, 'invalid_network', 'Invalid network specified', {
+          reason: error.message,
           validNetworks: getValidNetworks(),
         }),
       );
@@ -56,12 +57,20 @@ export async function requireNetwork(
     }
 
     if (error instanceof NetworkInactiveError) {
-      sendAppError(req, res, new AppError(503, 'network_unavailable', 'Network unavailable'));
+      sendAppError(
+        req,
+        res,
+        new AppError(503, 'network_unavailable', 'Network unavailable', { reason: error.message }),
+      );
       return;
     }
 
     if (error instanceof NetworkNotFoundError) {
-      sendAppError(req, res, new AppError(404, 'not_found', 'Network not found'));
+      sendAppError(
+        req,
+        res,
+        new AppError(404, 'not_found', 'Network not found', { reason: error.message }),
+      );
       return;
     }
 

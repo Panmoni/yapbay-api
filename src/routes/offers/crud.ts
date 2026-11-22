@@ -206,6 +206,7 @@ router.delete(
         res.json({ message: 'Offer deleted' });
       } catch (err) {
         const error = err as Error & { code?: string };
+        logError(`Offer delete failed for offer ${id}`, error);
 
         if (error.code === '23503') {
           sendAppError(

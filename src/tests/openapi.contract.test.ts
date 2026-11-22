@@ -177,7 +177,12 @@ describe('OpenAPI contract', () => {
     // Every error goes through AppError / sendAppError so it carries a code.
     // Matches `error: 'text'`, `error: someVar`, and the `{ error }` shorthand.
     const legacy = /\.json\(\s*\{\s*(success:\s*false,\s*)?error(:\s*[^{\s]|\s*[,}])/;
-    const offenders = walkSrc(SRC_DIR).filter((f) => legacy.test(readFileSync(f, 'utf8')));
+    // express-rate-limit `message: { error: ... }` bodies bypass `.json(`.
+    const limiterBody = /message:\s*\{\s*error\b/;
+    const offenders = walkSrc(SRC_DIR).filter((f) => {
+      const src = readFileSync(f, 'utf8');
+      return legacy.test(src) || limiterBody.test(src);
+    });
     expect(offenders, 'files with legacy error bodies').to.deep.equal([]);
   });
 });

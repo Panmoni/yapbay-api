@@ -16,7 +16,13 @@ const router = express.Router();
 const adminLoginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 5,
-  message: { error: 'Too many login attempts, please try again later' },
+  handler: (req, res) => {
+    sendAppError(
+      req,
+      res,
+      new AppError(429, 'rate_limit_exceeded', 'Too many login attempts, please try again later'),
+    );
+  },
   standardHeaders: true,
   legacyHeaders: false,
 });

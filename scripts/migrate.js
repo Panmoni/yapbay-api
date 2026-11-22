@@ -67,7 +67,7 @@ function pgDumpExec(databaseUrl, extraArgs = [], options = {}) {
 
 const SAFE_DB_URL_PATTERN = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s`$;|&!(){}[\]<>'"\\]+$/;
 const URL_MASK_REGEX = /:[^:@]+@/;
-const MIGRATION_PATTERN = /^\d{4}-\d{4}-\d{2}-\d{2}-.+\.sql$/;
+const { findNameProblems, listMigrationFiles } = require('./lib/migrationNames');
 
 function validateDatabaseUrl(url) {
   if (!url) {
@@ -295,20 +295,23 @@ function getMigrationFiles() {
     throw new Error(`Migrations directory not found: ${migrationsPath}`);
   }
 
-  const files = fs
-    .readdirSync(migrationsPath)
-    .filter((file) => file.endsWith('.sql'))
-    .sort();
+  // Legacy NNNN- files first (by number), then YYYYMMDD-HHMMSS- files (by timestamp).
+  const files = listMigrationFiles(migrationsPath);
 
   if (files.length === 0) {
     throw new Error(`No migration files found in ${migrationsPath}`);
   }
 
-  // Validate naming convention
-  const badFiles = files.filter((f) => !MIGRATION_PATTERN.test(f));
-  if (badFiles.length > 0) {
+  // Validate naming convention (CI's check:migrations hard-fails on these).
+  const { malformed, duplicates } = findNameProblems(files);
+  if (malformed.length > 0) {
     console.warn(
-      `⚠️  Migration files with non-standard names (expected NNNN-YYYY-MM-DD-description.sql):\n${badFiles.map((f) => `   ${f}`).join('\n')}`,
+      `⚠️  Migration files with non-standard names (expected YYYYMMDD-HHMMSS-description.sql):\n${malformed.map((f) => `   ${f}`).join('\n')}`,
+    );
+  }
+  if (duplicates.length > 0) {
+    console.warn(
+      `⚠️  Migration files sharing a sequence number or timestamp:\n${duplicates.map((d) => `   ${d.key}: ${d.files.join(', ')}`).join('\n')}`,
     );
   }
 

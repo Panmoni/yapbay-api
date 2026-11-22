@@ -100,7 +100,12 @@ fi
 
 # ── Step 6: Build container image ───────────────────────────────────────────
 echo "--- Building container image ---"
-podman build -f Containerfile -t localhost/yapbay-api:latest .
+# .dockerignore keeps .git out of the build context, so pass the commit
+# and branch in as build args for the /version endpoint.
+podman build -f Containerfile \
+    --build-arg GIT_COMMIT_HASH="$(git rev-parse --short HEAD)" \
+    --build-arg GIT_BRANCH="$(git rev-parse --abbrev-ref HEAD)" \
+    -t localhost/yapbay-api:latest .
 
 # ── Step 7: Restart yapbay-api container ───────────────────────────────────
 # Do NOT touch yapbay-pod.service (NOTE: it is yapbay-pod, not

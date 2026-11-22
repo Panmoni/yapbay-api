@@ -46,8 +46,7 @@ jobs:
       - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           # semantic-release requires Node ^22.14 || >=24.10 since its
-          # 2026-03 release. The API runtime still targets Node 20 — this
-          # is only the version used to run the release tooling in CI.
+          # 2026-03 release. Node 22 is also the API runtime major.
           node-version: 22
           cache: pnpm
 

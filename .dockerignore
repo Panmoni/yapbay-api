@@ -1,0 +1,42 @@
+# Build context for Containerfile. The image needs package.json,
+# pnpm-lock.yaml, .npmrc, tsconfig.json and src/ — nothing else.
+# Git commit and branch arrive as --build-arg values (see Containerfile).
+
+# Dependencies and build output: installed and built inside the image
+node_modules
+dist
+tsconfig.tsbuildinfo
+
+# VCS and editor/agent state
+.git
+.github
+.claude
+.vscode
+
+# Secrets and keys
+.env*
+.keys
+jwt*.txt
+
+# Logs and local state
+logs
+backups
+*.log
+*.sql.bak
+
+# Tests, coverage and test output
+src/tests
+coverage
+.nyc_output
+reports
+.stryker-tmp
+perf
+docker-compose.test.yml
+
+# Docs and repo-only files
+docs
+migrations
+scripts
+systemd
+README.md
+LICENSE

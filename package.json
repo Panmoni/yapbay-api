@@ -132,7 +132,26 @@
   "engines": {
     "node": ">=22.0.0"
   },
+  "//": {
+    "pnpm.onlyBuiltDependencies": "Empty on purpose: no dependency needs its install script. bcrypt ships prebuilt binaries for glibc and musl; bufferutil and utf-8-validate are optional ws accelerators with a pure-JS fallback; protobufjs's postinstall is a version check; @scarf/scarf's is install telemetry. A new entry here is a reviewed decision.",
+    "pnpm.ignoredBuiltDependencies": "The reviewed packages above, listed so pnpm does not warn about their skipped scripts.",
+    "pnpm.overrides": {
+      "diff": "GHSA-73rr-hh4g-fpgx: DoS in jsdiff, via mocha (dev only). Drop when mocha pulls diff >=8.0.3.",
+      "serialize-javascript": "GHSA-qj8w-gfj5-8c6v: CPU-exhaustion DoS below 7.0.5, via mocha (dev only). Drop when mocha pulls >=7.0.5.",
+      "follow-redirects": "GHSA-r4q5-vmmm-2653: custom auth headers leak on cross-domain redirect, via axios. Drop when axios depends on >=1.16.0.",
+      "protobufjs": "GHSA-xq3m-2v4x-88gg: code execution via crafted type fields, via @grpc/proto-loader and @opentelemetry/otlp-transformer. Drop when both pull >=7.5.5.",
+      "uuid": "GHSA-w5hq-g745-h8pq: missing buffer-bounds check in v3/v5/v6, via @solana/web3.js (jayson, rpc-websockets). Drop when they pull >=14.0.0."
+    }
+  },
   "pnpm": {
+    "onlyBuiltDependencies": [],
+    "ignoredBuiltDependencies": [
+      "@scarf/scarf",
+      "bcrypt",
+      "bufferutil",
+      "protobufjs",
+      "utf-8-validate"
+    ],
     "overrides": {
       "diff": "8.0.3",
       "serialize-javascript": "7.0.5",

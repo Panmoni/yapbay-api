@@ -34,7 +34,7 @@ The YapBay API provides endpoints for:
 
 ## Prerequisites
 
-- Node.js (v18 or higher)
+- Node.js 22 (see `.nvmrc`)
 - PostgreSQL database
 - Solana testnet account with USDC tokens
 - Private key for a funded Solana account

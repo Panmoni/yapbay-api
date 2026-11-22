@@ -22,17 +22,17 @@ COPY package.json pnpm-lock.yaml .npmrc ./
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store,sharing=shared \
     pnpm install --frozen-lockfile --shamefully-hoist
 
-# Copy source code
+# Copy source code (.dockerignore keeps .git, .env*, node_modules,
+# tests and docs out of the build context)
 COPY . .
 
-# Capture git information at build time and save to file
-RUN if command -v git > /dev/null && [ -d .git ]; then \
-        git rev-parse --short HEAD > /tmp/git_commit_hash 2>/dev/null || echo "unknown" > /tmp/git_commit_hash; \
-        git rev-parse --abbrev-ref HEAD > /tmp/git_branch 2>/dev/null || echo "unknown" > /tmp/git_branch; \
-    else \
-        echo "unknown" > /tmp/git_commit_hash; \
-        echo "unknown" > /tmp/git_branch; \
-    fi
+# Git information comes in as build args, since .git is not in the build
+# context. scripts/deploy-remote.sh passes both; a bare build records
+# "unknown". Read at runtime by src/utils/versionUtils.ts.
+ARG GIT_COMMIT_HASH=unknown
+ARG GIT_BRANCH=unknown
+RUN echo "${GIT_COMMIT_HASH}" > /tmp/git_commit_hash && \
+    echo "${GIT_BRANCH}" > /tmp/git_branch
 
 # Build the application
 RUN pnpm build

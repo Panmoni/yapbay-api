@@ -1,3 +1,9 @@
+-- Migration: add status history tables
+-- Created: 2026-11-22T03:53:49.693Z
+--
+-- Use IF NOT EXISTS / IF EXISTS so the migration is idempotent.
+-- Do not insert into the migrations table; the runner records it.
+
 -- Append-only status history for trades, escrows and offers.
 --
 -- Before this migration a state change overwrote the prior state and left no
@@ -32,6 +38,9 @@
 --
 -- Every statement is idempotent: CI applies schema.sql (which carries this
 -- block) and then runs every migration.
+--
+-- No DOWN section: rolling back would drop the history tables, and with them
+-- audit data (.claude/rules/database-migrations.md).
 
 -- ── Shared helpers ────────────────────────────────────────────────────
 
@@ -281,18 +290,3 @@ CREATE TRIGGER trg_offer_status_history_no_truncate
   FOR EACH STATEMENT EXECUTE FUNCTION forbid_status_history_mutation();
 ALTER TABLE offer_status_history ENABLE ALWAYS TRIGGER trg_offer_status_history_append_only;
 ALTER TABLE offer_status_history ENABLE ALWAYS TRIGGER trg_offer_status_history_no_truncate;
-
--- DOWN
-DROP TRIGGER IF EXISTS trg_offer_status_history ON offers;
-DROP TRIGGER IF EXISTS trg_escrow_status_history_update ON escrows;
-DROP TRIGGER IF EXISTS trg_escrow_status_history_insert_delete ON escrows;
-DROP TRIGGER IF EXISTS trg_trade_status_history_update ON trades;
-DROP TRIGGER IF EXISTS trg_trade_status_history_insert_delete ON trades;
-DROP TABLE IF EXISTS offer_status_history;
-DROP TABLE IF EXISTS escrow_status_history;
-DROP TABLE IF EXISTS trade_status_history;
-DROP FUNCTION IF EXISTS record_offer_status_history();
-DROP FUNCTION IF EXISTS record_escrow_status_history();
-DROP FUNCTION IF EXISTS record_trade_status_history();
-DROP FUNCTION IF EXISTS forbid_status_history_mutation();
-DROP FUNCTION IF EXISTS status_history_diff(JSONB, JSONB);

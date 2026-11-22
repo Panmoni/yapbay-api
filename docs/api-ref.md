@@ -17,7 +17,7 @@ The sections below summarize contracts that Swagger doesn't render as readably (
 
 ## Request validation
 
-Every route validates its path params, query string and JSON body with Zod before the handler runs. Input a route does not declare is rejected, not ignored: an unknown query parameter or body field, or any query string or body on a route that takes none, returns `400 validation_error`. The error body names the failing part (`Invalid request query`) and lists each problem in `error.issues`. Headers are validated only where a route documents them (for example `Idempotency-Key`).
+Every JSON route validates its path params, query string and JSON body with Zod before the handler runs. (`/metrics`, `/openapi.json` and `/api-docs` serve Prometheus text, the spec and Swagger UI, and are outside this rule.) Input a route does not declare is rejected, not ignored: an unknown query parameter or body field, or any query string or body on a route that takes none, returns `400 validation_error`. The error body names the failing part (`Invalid request query`) and lists each problem in `error.issues`. Headers are validated only where a route documents them (for example `Idempotency-Key`).
 
 Every 2xx response body is also checked against its schema. A mismatch is a server bug and returns `500 response_validation_error` instead of the malformed body.
 

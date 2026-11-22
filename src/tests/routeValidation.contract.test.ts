@@ -48,6 +48,16 @@ describe('Route validation contract', () => {
     expect(blocks.length).to.be.greaterThan(20);
   });
 
+  it('uses only registration forms this scan can see', () => {
+    // router.route(), router.all() and a non-literal path would slip past
+    // ROUTE_START, so a route registered that way fails here instead.
+    const unscannable = /router\.(route|all)\(|router\.(get|post|put|patch|delete)\(\s*[^'"`\s]/;
+    const offenders = walkTs(ROUTES_DIR)
+      .filter((f) => unscannable.test(readFileSync(f, 'utf8')))
+      .map((f) => relative(process.cwd(), f));
+    expect(offenders, 'route files with unscannable registrations').to.deep.equal([]);
+  });
+
   it('every route validates its request with validate()', () => {
     const missing = blocks.filter((b) => !/\bvalidate\(/.test(b.source)).map((b) => b.label);
     expect(missing, 'routes without validate()').to.deep.equal([]);

@@ -24,6 +24,19 @@ describe('Health: healthReadyResponseSchema', () => {
     timestamp: new Date().toISOString(),
   };
 
+  it('accepts an ok readiness report', () => {
+    const ok = {
+      checks: {
+        db: { status: 'ok', latencyMs: 3 },
+        listener: { status: 'ok', detail: 'listenerCount=1' },
+        rpc: { status: 'ok', latencyMs: 87 },
+      },
+      status: 'ok',
+      timestamp: new Date().toISOString(),
+    };
+    expect(healthReadyResponseSchema.safeParse(ok).success).to.be.true;
+  });
+
   it('accepts a degraded readiness report', () => {
     expect(healthReadyResponseSchema.safeParse(ready).success).to.be.true;
   });

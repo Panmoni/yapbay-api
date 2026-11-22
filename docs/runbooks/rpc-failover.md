@@ -4,7 +4,7 @@
 
 - Alert: `yapbay_circuit_breaker_state{name=~"solana-rpc:.*"} == 2` (open).
 - Listener health degrading: `/health/ready` shows
-  `listener: { ok: false }`.
+  `checks.listener.status = "degraded"`.
 - Escrow-state-related requests returning 503 with `Retry-After`.
 
 ## Diagnose

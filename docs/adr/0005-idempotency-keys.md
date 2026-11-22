@@ -24,10 +24,16 @@ an optional `Idempotency-Key: <uuid-v4>` header. Middleware in
 - **Per-user scope.** Cache rows are keyed by `(key, user_sub)` via two
   partial unique indexes (migration 0036). One user cannot read another
   user's cached response — a critical privacy property.
-- **Advisory lock serialization.** `pg_advisory_xact_lock(int, int)`
-  keyed on `sha256(key || user_sub)` serializes concurrent same-key
-  requests. The second request blocks until the first commits, then
-  replays the cached response rather than re-executing — no double-spend.
+- **Claim before execute.** Under a transaction-scoped advisory lock
+  (`acquireXactLock`, namespace `Idempotency`, keyed on `key || user_sub`),
+  the first request inserts a pending placeholder row (NULL response,
+  5-minute expiry; migration `20261122-182320`) before its handler runs,
+  and fills in the response when it finishes. A
+  concurrent same-key request finds the placeholder, polls until the
+  response is stored, then replays it; past its wait budget it gets
+  `409 idempotency_request_in_progress`. The handler never runs twice —
+  no double-spend. (Until PAN-519 the lock was released before the
+  handler ran, so concurrent first-time requests both executed.)
 - **Canonical body hashing.** `method + originalUrl + canonical JSON`
   (keys recursively sorted) means `:id` params participate in the key and
   body key order doesn't cause false 409 mismatches across clients.

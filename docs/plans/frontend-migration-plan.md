@@ -104,6 +104,7 @@ Contract (from `yapbay-api/src/middleware/idempotency.ts`):
 - Body fingerprint: SHA-256 of `METHOD + originalUrl + canonical JSON body`
 - Replay with same key + same body → cached 2xx response + `Idempotent-Replayed: true` response header
 - Replay with same key + different body → `409 idempotency_key_conflict`
+- Same key while the first request is still running → `409 idempotency_request_in_progress` + `Retry-After: 1`; retry with the same key
 - Only 2xx responses are cached (4xx/5xx re-execute so clients can fix validation errors)
 - TTL 24h
 

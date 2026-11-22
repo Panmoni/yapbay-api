@@ -28,6 +28,7 @@ export const ERROR_CODES = [
   // 409 and domain rules
   'conflict',
   'idempotency_key_conflict',
+  'idempotency_request_in_progress',
   'referenced_resource_missing',
   'resource_finalized',
   'retry_conflict',

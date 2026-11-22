@@ -45,9 +45,12 @@ Contract:
   The original is preserved — rotate the key to make a different request.
 - **4xx/5xx responses are not cached.** If your first call fails validation
   (400), retrying with a corrected body executes normally.
-- **Concurrency**: concurrent requests with the same key serialize on a
-  server-side advisory lock — the second request blocks until the first
-  commits, then replays the cached response rather than re-executing.
+- **Concurrency**: the first request claims the key before it runs. A
+  concurrent request with the same key and body waits up to 5 s for the first
+  to finish, then replays its response — the handler never runs twice. If the
+  first is still running after the wait, the second gets
+  `409 idempotency_request_in_progress` with `Retry-After: 1`; retry with the
+  same key. If the first fails (4xx/5xx), the waiting request runs normally.
 
 Clients SHOULD generate a fresh UUID v4 per logical operation and reuse it
 across all network-retry attempts of that operation.
@@ -466,6 +469,7 @@ existing codes never change meaning.
 | `not_found` | 404 | Resource does not exist (or is not visible to the caller) |
 | `conflict` / `referenced_resource_missing` / `resource_finalized` / `retry_conflict` | 400/409 | Database constraint outcome |
 | `idempotency_key_conflict` | 409 | Key reused with a different request body |
+| `idempotency_request_in_progress` | 409 | A request with the same key is still running; retry after `Retry-After` |
 | `offer_unavailable` / `offer_has_active_trades` / `self_trade` / `trade_not_cancellable` | 400 | Domain rule rejected the request |
 | `rate_limit_exceeded` | 429 | Too many requests; see `retry_after` |
 | `internal_error` | 500 | Unexpected failure. The message is generic; internals are logged, never returned |

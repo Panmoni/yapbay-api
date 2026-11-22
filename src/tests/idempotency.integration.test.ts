@@ -25,6 +25,49 @@ async function purge(): Promise<void> {
   await query('DELETE FROM idempotency_records');
 }
 
+// The middleware stores the response in a `finish` handler that runs after
+// the client has the response, so poll for the completed row.
+async function waitForStored(
+  key: string,
+): Promise<{ response_status: number; user_sub: string }[]> {
+  for (let i = 0; i < 50; i++) {
+    const rows = await query(
+      'SELECT response_status, user_sub FROM idempotency_records WHERE key = $1 AND response_status IS NOT NULL',
+      [key],
+    );
+    if (rows.length > 0) {
+      return rows as { response_status: number; user_sub: string }[];
+    }
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  return [];
+}
+
+// A handler gate: the first execution blocks until `release()`; `entered`
+// resolves once it is inside the handler (its placeholder row is committed).
+function gate(): { entered: Promise<void>; hook: () => Promise<void>; release: () => void } {
+  let release!: () => void;
+  const released = new Promise<void>((r) => {
+    release = r;
+  });
+  let signalEntered!: () => void;
+  const entered = new Promise<void>((r) => {
+    signalEntered = r;
+  });
+  let first = true;
+  return {
+    entered,
+    release,
+    hook: async () => {
+      if (first) {
+        first = false;
+        signalEntered();
+        await released;
+      }
+    },
+  };
+}
+
 describe('idempotency middleware (integration)', function integration() {
   // 10 s per test — most are ~100 ms, but the advisory-lock concurrency
   // test serializes two in-flight requests.
@@ -47,10 +90,7 @@ describe('idempotency middleware (integration)', function integration() {
     expect(res.status).to.equal(200);
     expect(state.executions).to.equal(1);
 
-    const rows = await query(
-      'SELECT response_status, user_sub FROM idempotency_records WHERE key = $1',
-      [key],
-    );
+    const rows = await waitForStored(key);
     expect(rows).to.have.lengthOf(1);
     expect(rows[0].response_status).to.equal(200);
     expect(rows[0].user_sub).to.equal('user-a');
@@ -172,10 +212,10 @@ describe('idempotency middleware (integration)', function integration() {
     expect(state.executions).to.equal(1);
   });
 
-  it('serializes concurrent same-key requests via advisory lock', async () => {
+  it('serializes concurrent same-key requests via the pending placeholder', async () => {
     // Simulate two concurrent first-time requests with the same key. Without
-    // the lock, both would see cache miss + both would execute. With the
-    // lock, exactly one executes and the other replays the committed row.
+    // the placeholder, both would see a cache miss and both would execute.
+    // With it, exactly one executes and the other waits, then replays.
     let releaseFirst!: () => void;
     const firstInFlight = new Promise<void>((r) => {
       releaseFirst = r;
@@ -194,8 +234,8 @@ describe('idempotency middleware (integration)', function integration() {
         if (!firstStarted) {
           firstStarted = true;
           // Signal that the first request has entered the handler body —
-          // the idempotency middleware has already committed its advisory
-          // lock at this point. The test uses this event (not a blind
+          // the idempotency middleware has already committed its pending
+          // placeholder at this point. The test uses this event (not a blind
           // setTimeout) to know when it's safe to dispatch the second
           // request, keeping the test deterministic on slow CI runners.
           signalFirstEntered();
@@ -207,21 +247,31 @@ describe('idempotency middleware (integration)', function integration() {
     const key = randomUUID();
     const body = { amount: '1' };
 
-    const req1 = request(app).post('/mutation').set('Idempotency-Key', key).send(body);
+    // supertest sends only once the request is awaited or `.then`-ed, so
+    // start it eagerly — otherwise awaiting `firstEntered` would deadlock.
+    const req1 = request(app)
+      .post('/mutation')
+      .set('Idempotency-Key', key)
+      .send(body)
+      .then((r) => r);
 
     // Wait for the event, not a fixed duration.
     await firstEntered;
 
-    const req2Promise = request(app).post('/mutation').set('Idempotency-Key', key).send(body);
+    const req2Promise = request(app)
+      .post('/mutation')
+      .set('Idempotency-Key', key)
+      .send(body)
+      .then((r) => r);
 
-    // Small settle delay so req2 has a chance to enter the middleware +
-    // block on the advisory lock before we release req1. 50ms is enough
+    // Small settle delay so req2 has a chance to enter the middleware and
+    // find the pending placeholder before we release req1. 50ms is enough
     // for in-process Express + pg on any realistic runner. If this is
     // ever flaky, increase — but do NOT remove; a non-zero settle time
     // is what lets the test assert serialization vs. racing.
     await new Promise((r) => setTimeout(r, 50));
 
-    // Let req1 finish. req2 should now see the committed row and replay.
+    // Let req1 finish. req2 should now see the stored response and replay.
     releaseFirst();
 
     const [res1, res2] = await Promise.all([req1, req2Promise]);
@@ -231,6 +281,109 @@ describe('idempotency middleware (integration)', function integration() {
     expect(state.executions).to.equal(1);
     // res2 is the replayed one.
     expect(res2.headers['idempotent-replayed']).to.equal('true');
+  });
+
+  it('returns 409 in_progress when the first request outlasts the wait budget', async () => {
+    const g = gate();
+    const state = freshState({ beforeResponse: g.hook });
+    const app = createIdempotencyApp(state, { sub: 'user-a' }, { inProgressWaitMs: 200 });
+    const key = randomUUID();
+    const body = { amount: '1' };
+
+    const req1 = request(app)
+      .post('/mutation')
+      .set('Idempotency-Key', key)
+      .send(body)
+      .then((r) => r);
+    await g.entered;
+
+    const res2 = await request(app).post('/mutation').set('Idempotency-Key', key).send(body);
+    expect(res2.status).to.equal(409);
+    expect(res2.body.error.code).to.equal('idempotency_request_in_progress');
+    expect(res2.headers['retry-after']).to.equal('1');
+
+    g.release();
+    const res1 = await req1;
+    expect(res1.status).to.equal(200);
+    expect(state.executions).to.equal(1);
+  });
+
+  it('returns 409 conflict at once when a pending request has a different body', async () => {
+    const g = gate();
+    const state = freshState({ beforeResponse: g.hook });
+    const app = createIdempotencyApp(state);
+    const key = randomUUID();
+
+    const req1 = request(app)
+      .post('/mutation')
+      .set('Idempotency-Key', key)
+      .send({ amount: '1' })
+      .then((r) => r);
+    await g.entered;
+
+    const res2 = await request(app)
+      .post('/mutation')
+      .set('Idempotency-Key', key)
+      .send({ amount: '2' });
+    expect(res2.status).to.equal(409);
+    expect(res2.body.error.code).to.equal('idempotency_key_conflict');
+
+    g.release();
+    await req1;
+    expect(state.executions).to.equal(1);
+  });
+
+  it('lets a waiting request execute when the first one fails with 4xx', async () => {
+    const g = gate();
+    const state = freshState({
+      responseStatus: 400,
+      responseBody: { error: 'bad_input' },
+      beforeResponse: g.hook,
+    });
+    const app = createIdempotencyApp(state);
+    const key = randomUUID();
+    const body = { amount: '1' };
+
+    const req1 = request(app)
+      .post('/mutation')
+      .set('Idempotency-Key', key)
+      .send(body)
+      .then((r) => r);
+    await g.entered;
+    const req2 = request(app)
+      .post('/mutation')
+      .set('Idempotency-Key', key)
+      .send(body)
+      .then((r) => r);
+    await new Promise((r) => setTimeout(r, 50));
+
+    g.release();
+    const [res1, res2] = await Promise.all([req1, req2]);
+    expect(res1.status).to.equal(400);
+    // The 4xx dropped the placeholder, so req2 claimed the key and ran.
+    expect(res2.status).to.equal(400);
+    expect(res2.headers['idempotent-replayed']).to.be.undefined;
+    expect(state.executions).to.equal(2);
+  });
+
+  it('reclaims a key whose placeholder expired (orphaned by a crash)', async () => {
+    const state = freshState();
+    const app = createIdempotencyApp(state);
+    const key = randomUUID();
+    const body = { amount: '1' };
+
+    await query(
+      `INSERT INTO idempotency_records (key, user_sub, route, request_hash, expires_at)
+       VALUES ($1, 'user-a', '/mutation', 'stale', NOW() - INTERVAL '1 second')`,
+      [key],
+    );
+
+    const res = await request(app).post('/mutation').set('Idempotency-Key', key).send(body);
+    expect(res.status).to.equal(200);
+    expect(state.executions).to.equal(1);
+    const rows = await waitForStored(key);
+    expect(rows).to.have.lengthOf(1);
+    expect(rows[0].response_status).to.equal(200);
   });
 
   it('passes through when no Idempotency-Key header is sent (permissive mode)', async () => {

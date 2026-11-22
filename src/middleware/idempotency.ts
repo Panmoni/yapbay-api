@@ -11,9 +11,15 @@
 // Correctness guarantees (from review fixes):
 // - Cache rows are scoped to `(key, user_sub)` so one user cannot read
 //   another user's cached response.
-// - A pg advisory lock (txn-scoped, keyed on key||user_sub) serializes
-//   concurrent same-key requests — the second request waits, then sees the
-//   committed cache row and replays. No double-execution.
+// - A first-time request claims its key before the handler runs: under a
+//   pg advisory lock (txn-scoped, keyed on key||user_sub) it inserts
+//   a pending placeholder row (NULL response). A concurrent same-key request
+//   finds the placeholder, polls until the first request stores its
+//   response, then replays it. If the first request is still running after
+//   the wait budget, the racer gets 409 `idempotency_request_in_progress`.
+//   The handler never runs twice for one key (PAN-519).
+// - A placeholder expires after PENDING_TTL, so one orphaned by a crashed
+//   process or a dropped connection stops blocking its key on its own.
 // - Only 2xx responses are cached. 4xx/5xx replays re-execute so clients can
 //   recover from validation errors without rotating the key.
 // - The cache key hash is over canonicalized JSON (sorted keys, recursive)
@@ -22,9 +28,10 @@
 // - Interception covers res.json, res.send, and res.end so handlers using any
 //   of those methods (or returning raw strings) are all cached correctly.
 //
-// Storage: `idempotency_records` table (see migration 0035).
+// Storage: `idempotency_records` table (migrations 0035, 0036, 20261122-182320).
 
 import { createHash, randomUUID } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 import type { NextFunction, Response } from 'express';
 import { withTransaction } from '../db';
 import { logError, logger } from '../logger';
@@ -37,15 +44,33 @@ import type { AuthenticatedRequest } from './auth';
 const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 export interface IdempotencyOptions {
+  /**
+   * How long a request waits for a concurrent same-key request to finish
+   * before it gets 409 `idempotency_request_in_progress`. Default 5000 ms.
+   */
+  inProgressWaitMs?: number;
   /** When true, reject requests without an Idempotency-Key header (HTTP 400). */
   required?: boolean;
 }
 
-interface CachedRecord {
+/** Lifetime of a pending placeholder. A completed row gets the usual 24 h. */
+const PENDING_TTL = '5 minutes';
+const DEFAULT_IN_PROGRESS_WAIT_MS = 5000;
+const POLL_INTERVAL_MS = 100;
+
+interface RecordRow {
+  id: string;
+  live: boolean;
   request_hash: string;
   response_body: unknown;
-  response_status: number;
+  response_status: number | null;
 }
+
+type ClaimResult =
+  | { kind: 'claimed'; id: string }
+  | { kind: 'conflict' }
+  | { kind: 'pending' }
+  | { kind: 'replay'; status: number; body: unknown };
 
 /**
  * Deterministic JSON serialization: recursively sort object keys so
@@ -67,6 +92,65 @@ function canonicalize(value: unknown): string {
 function hashRequest(method: string, url: string, body: unknown): string {
   const payload = `${method}\n${url}\n${canonicalize(body ?? null)}`;
   return createHash('sha256').update(payload).digest('hex');
+}
+
+/**
+ * Look up the key under its advisory lock. A live row decides the outcome
+ * (replay, conflict, or pending). Otherwise insert a pending placeholder —
+ * replacing an expired row, which the partial unique index would block —
+ * and hand its id to the caller, which now owns the key.
+ */
+async function claimKey(
+  key: string,
+  userSub: string | null,
+  route: string,
+  requestHash: string,
+): Promise<ClaimResult> {
+  return withTransaction(async (client) => {
+    await acquireXactLock(client, AdvisoryLockNamespace.Idempotency, `${key}\0${userSub ?? ''}`);
+    const lookup = await client.query<RecordRow>(
+      `SELECT id, request_hash, response_status, response_body,
+              expires_at > NOW() AS live
+         FROM idempotency_records
+        WHERE key = $1
+          AND user_sub IS NOT DISTINCT FROM $2`,
+      [key, userSub],
+    );
+    const row = lookup.rows[0];
+    if (row?.live) {
+      if (row.request_hash !== requestHash) {
+        return { kind: 'conflict' };
+      }
+      if (row.response_status === null) {
+        return { kind: 'pending' };
+      }
+      return { kind: 'replay', status: row.response_status, body: row.response_body };
+    }
+    if (row) {
+      await client.query('DELETE FROM idempotency_records WHERE id = $1', [row.id]);
+    }
+    const inserted = await client.query<{ id: string }>(
+      `INSERT INTO idempotency_records (key, user_sub, route, request_hash, expires_at)
+       VALUES ($1, $2, $3, $4, NOW() + INTERVAL '${PENDING_TTL}')
+       RETURNING id`,
+      [key, userSub, route, requestHash],
+    );
+    return { kind: 'claimed', id: inserted.rows[0].id };
+  });
+}
+
+function sendInProgress(req: AuthenticatedRequest, res: Response): void {
+  idempotencyCacheHits.inc({ outcome: 'in_progress' });
+  res.setHeader('Retry-After', '1');
+  sendAppError(
+    req,
+    res,
+    new AppError(
+      409,
+      'idempotency_request_in_progress',
+      'A request with this Idempotency-Key is still in progress. Retry shortly.',
+    ),
+  );
 }
 
 /**
@@ -115,35 +199,34 @@ export function idempotency(options: IdempotencyOptions = {}) {
     // Use originalUrl (includes :id params + query string) — req.route is
     // undefined at router-level middleware.
     const requestHash = hashRequest(req.method, req.originalUrl, req.body);
-    const lockKey = `${key}\0${userSub ?? ''}`;
+    const deadline = Date.now() + (options.inProgressWaitMs ?? DEFAULT_IN_PROGRESS_WAIT_MS);
 
-    // Single pg transaction: acquire advisory lock, check cache, optionally
-    // proceed to execute handler. The lock ensures two concurrent identical
-    // requests serialize — the second sees the first's cached row after it
-    // commits instead of re-executing.
-    let cached: CachedRecord | null = null;
-    try {
-      await withTransaction(async (client) => {
-        await acquireXactLock(client, AdvisoryLockNamespace.Idempotency, lockKey);
-        const lookup = await client.query<CachedRecord>(
-          `SELECT response_status, response_body, request_hash
-             FROM idempotency_records
-            WHERE key = $1
-              AND user_sub IS NOT DISTINCT FROM $2
-              AND expires_at > NOW()`,
-          [key, userSub],
-        );
-        cached = lookup.rows[0] ?? null;
-      });
-    } catch (err) {
-      // Storage unavailable — fail open (don't block the request), but surface
-      // for ops. Idempotency degrades to best-effort in this window.
-      logError('idempotency lookup failed', err as Error);
-    }
-
-    if (cached !== null) {
-      const c = cached as CachedRecord;
-      if (c.request_hash !== requestHash) {
+    // Claim the key, or wait for a concurrent same-key request to finish.
+    // `claimedId` is the placeholder row this request owns; null means
+    // storage failed and the request runs without idempotency (fail open).
+    let claimedId: string | null = null;
+    let sawPending = false;
+    for (;;) {
+      let result: ClaimResult;
+      try {
+        result = await claimKey(key, userSub, req.originalUrl, requestHash);
+      } catch (err) {
+        logError('idempotency lookup failed', err as Error);
+        if (sawPending) {
+          // Another request with this key is known to be in flight. Running
+          // the handler now could execute it twice, so fail closed.
+          sendInProgress(req, res);
+          return;
+        }
+        // Storage unavailable — fail open (don't block the request), but
+        // surface for ops. Idempotency degrades to best-effort in this window.
+        break;
+      }
+      if (result.kind === 'claimed') {
+        claimedId = result.id;
+        break;
+      }
+      if (result.kind === 'conflict') {
         idempotencyCacheHits.inc({ outcome: 'conflict' });
         sendAppError(
           req,
@@ -156,10 +239,20 @@ export function idempotency(options: IdempotencyOptions = {}) {
         );
         return;
       }
-      idempotencyCacheHits.inc({ outcome: 'hit' });
-      res.setHeader('Idempotent-Replayed', 'true');
-      res.status(c.response_status).json(c.response_body);
-      return;
+      if (result.kind === 'replay') {
+        idempotencyCacheHits.inc({ outcome: 'hit' });
+        res.setHeader('Idempotent-Replayed', 'true');
+        res.status(result.status).json(result.body);
+        return;
+      }
+      // Pending: the first request is still running. If it ends non-2xx it
+      // drops its placeholder and the next poll claims the key.
+      sawPending = true;
+      if (Date.now() >= deadline) {
+        sendInProgress(req, res);
+        return;
+      }
+      await sleep(POLL_INTERVAL_MS);
     }
 
     idempotencyCacheHits.inc({ outcome: 'miss' });
@@ -167,9 +260,15 @@ export function idempotency(options: IdempotencyOptions = {}) {
     // Capture the response body by intercepting json/send/end. Whatever the
     // handler emits first wins; subsequent interceptions are ignored.
     let captured: { status: number; body: unknown } | null = null;
+    let closed = false;
     const capture = (body: unknown): void => {
       if (captured === null) {
         captured = { status: res.statusCode, body };
+        // The client already disconnected, so `finish` will never fire —
+        // store the result now rather than leave the placeholder pending.
+        if (closed) {
+          finalize();
+        }
       }
     };
 
@@ -200,30 +299,56 @@ export function idempotency(options: IdempotencyOptions = {}) {
       // biome-ignore lint/suspicious/noExplicitAny: preserving express signature
     }) as any;
 
-    // Persist on response finish. Only cache 2xx — 4xx/5xx replays must
-    // re-execute so clients can fix bad input without rotating the key.
-    // We await the write inside the `finish` handler: it races the socket
-    // close only slightly, and the tradeoff is strong idempotency guarantees
-    // for financial retries over a ~5ms latency bump.
-    res.on('finish', () => {
-      if (captured === null) {
+    // Store the outcome once the handler has responded. Only cache 2xx —
+    // 4xx/5xx drop the placeholder so the client can fix bad input and retry
+    // without rotating the key.
+    let finalized = false;
+    function finalize(): void {
+      if (finalized) {
         return;
       }
-      if (res.statusCode < 200 || res.statusCode >= 300) {
+      finalized = true;
+      const c = captured as { status: number; body: unknown } | null;
+      if (c === null || c.status < 200 || c.status >= 300) {
+        if (claimedId !== null) {
+          // Only our own placeholder, and only while it is still pending.
+          withTransaction((client) =>
+            client.query(
+              'DELETE FROM idempotency_records WHERE id = $1 AND response_status IS NULL',
+              [claimedId],
+            ),
+          ).catch((err) =>
+            // The placeholder now blocks retries until PENDING_TTL expires.
+            logError('idempotency placeholder release failed', err as Error),
+          );
+        }
         return;
       }
       // Serialize body to JSON string for JSONB storage. Non-JSON responses
       // (e.g. raw html/buffer) are wrapped so they survive round-trip.
-      const c = captured as { status: number; body: unknown };
       const bodyJson =
         typeof c.body === 'string' || Buffer.isBuffer(c.body)
           ? JSON.stringify({ _raw: c.body.toString() })
           : JSON.stringify(c.body);
-      // INSERT … ON CONFLICT DO NOTHING against whichever partial unique
-      // index matches (user_sub NULL → anon_key; NOT NULL → user_key).
-      // If two requests race past the advisory lock somehow, first commit
-      // wins; the second silently skips.
       withTransaction(async (client) => {
+        if (claimedId !== null) {
+          // Fill in our placeholder and give it the full 24 h lifetime. The
+          // `response_status IS NULL` guard stops a placeholder that expired
+          // and was re-claimed by a retry from being overwritten twice.
+          await client.query(
+            `UPDATE idempotency_records
+                SET response_status = $2,
+                    response_body = $3::jsonb,
+                    expires_at = NOW() + INTERVAL '24 hours'
+              WHERE id = $1
+                AND response_status IS NULL`,
+            [claimedId, c.status, bodyJson],
+          );
+          return;
+        }
+        // No placeholder (the claim failed open). INSERT … ON CONFLICT DO
+        // NOTHING against whichever partial unique index matches
+        // (user_sub NULL → anon_key; NOT NULL → user_key); first write wins.
         if (userSub === null) {
           await client.query(
             `INSERT INTO idempotency_records
@@ -242,6 +367,18 @@ export function idempotency(options: IdempotencyOptions = {}) {
           );
         }
       }).catch((err) => logError('idempotency store failed', err as Error));
+    }
+
+    res.on('finish', finalize);
+    // A dropped connection fires `close` without `finish`. If the handler has
+    // already responded, store that; if it is still running, `capture` stores
+    // it later. Never release the placeholder here: the handler may yet
+    // commit, and releasing would let a retry execute it a second time.
+    res.on('close', () => {
+      closed = true;
+      if (captured !== null) {
+        finalize();
+      }
     });
 
     next();

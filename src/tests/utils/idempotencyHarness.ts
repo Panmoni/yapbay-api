@@ -8,7 +8,7 @@
 
 import express, { type Request, type Response } from 'express';
 import type { AuthenticatedRequest } from '../../middleware/auth';
-import { idempotency } from '../../middleware/idempotency';
+import { type IdempotencyOptions, idempotency } from '../../middleware/idempotency';
 
 export interface HarnessState {
   /** Hook invoked at the top of the handler — useful for delay injection. */
@@ -26,6 +26,7 @@ export function createIdempotencyApp(
   // Simulated authenticated user. Passing null makes the request
   // "anonymous" — tests the anon namespace path.
   user: { sub: string } | null = { sub: 'user-a' },
+  options: IdempotencyOptions = {},
 ) {
   const app = express();
   app.use(express.json({ limit: '100kb' }));
@@ -36,7 +37,7 @@ export function createIdempotencyApp(
     next();
   });
 
-  app.use('/mutation', idempotency());
+  app.use('/mutation', idempotency(options));
   app.post('/mutation', async (_req: Request, res: Response) => {
     if (state.beforeResponse) {
       await state.beforeResponse();

@@ -1,0 +1,12 @@
+# gitleaks findings that are not secrets. One fingerprint per line
+# (commit:file:rule:line), with the reason above each group.
+
+# PAN-152: fake local test DSNs (postgres://u:p@127.0.0.1/...) in the drift
+# helper tests; a076814's follow-up commit switched them to the allowlisted
+# yapbay:yapbay placeholder.
+a076814dfc6819bdea141587f841367c3b61d6a5:src/tests/schemaChecks.unit.test.ts:yapbay-postgres-dsn:168
+a076814dfc6819bdea141587f841367c3b61d6a5:src/tests/schemaChecks.unit.test.ts:yapbay-postgres-dsn:169
+a076814dfc6819bdea141587f841367c3b61d6a5:src/tests/schemaChecks.unit.test.ts:yapbay-postgres-dsn:170
+a076814dfc6819bdea141587f841367c3b61d6a5:src/tests/schemaChecks.unit.test.ts:yapbay-postgres-dsn:177
+a076814dfc6819bdea141587f841367c3b61d6a5:src/tests/schemaChecks.unit.test.ts:yapbay-postgres-dsn:184
+a076814dfc6819bdea141587f841367c3b61d6a5:src/tests/schemaChecks.unit.test.ts:yapbay-postgres-dsn:185

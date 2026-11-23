@@ -12,6 +12,10 @@
  * transaction rolls back, triggers included. Row-level immutability triggers
  * do not fire on TRUNCATE, so they are left alone.
  *
+ * This is a deliberate, test-only exception to the "never truncate money and
+ * audit tables" rule in .claude/rules/database-migrations.md: a *_test
+ * database holds only fixture rows, and the guard above refuses anything else.
+ *
  *   pnpm db:clean:test
  */
 import '../lib/requireTestDb';
@@ -34,6 +38,7 @@ const ident = (name: string) => `"${name.replace(/"/g, '""')}"`;
 
 async function main(): Promise<void> {
   const client = await pool.connect();
+  let failed: Error | undefined;
   try {
     await client.query('BEGIN');
 
@@ -83,10 +88,12 @@ async function main(): Promise<void> {
     await client.query('COMMIT');
     console.log(`clean-test: truncated ${tables.length} tables (kept ${[...KEEP].join(', ')})`);
   } catch (err) {
-    await client.query('ROLLBACK');
+    failed = err instanceof Error ? err : new Error(String(err));
+    // Keep the original error if the connection is already gone.
+    await client.query('ROLLBACK').catch(() => undefined);
     throw err;
   } finally {
-    client.release();
+    client.release(failed);
   }
 }
 

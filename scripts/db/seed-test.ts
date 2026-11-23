@@ -27,8 +27,11 @@ const SEED_BUYER_WALLET = 'seedBuyerWallet';
 
 async function main(): Promise<void> {
   const client = await pool.connect();
+  let failed: Error | undefined;
   try {
     await client.query('BEGIN');
+    // Serialise concurrent seed runs so the existence check below is reliable.
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('yapbay:seed-test'))");
 
     const existing = await client.query('SELECT 1 FROM accounts WHERE wallet_address = $1', [
       SEED_SELLER_WALLET,
@@ -90,10 +93,12 @@ async function main(): Promise<void> {
     await client.query('COMMIT');
     console.log(`seed-test: seeded trades ${openTrade} (in progress) and ${doneTrade} (completed)`);
   } catch (err) {
-    await client.query('ROLLBACK');
+    failed = err instanceof Error ? err : new Error(String(err));
+    // Keep the original error if the connection is already gone.
+    await client.query('ROLLBACK').catch(() => undefined);
     throw err;
   } finally {
-    client.release();
+    client.release(failed);
   }
 }
 

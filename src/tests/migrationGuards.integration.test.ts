@@ -1,6 +1,13 @@
 // One describe per migration that installs a trigger or constraint. Each
-// asserts the path the migration allows and the path it rejects, so a
-// migration that silently stops guarding fails here.
+// asserts the path the guard allows and the path it rejects, so a guard that
+// silently stops working fails here.
+//
+// The reference is the canonical schema CI builds: schema.sql plus the
+// migrations after it. Each describe is labelled with the migration that
+// introduced its guard. Where replaying the raw migrations in numeric order
+// gives a different result, schema.sql wins: 0014 re-creates the deadline
+// trigger without 0006's release exception, and 0008/0012/0020 re-add global
+// uniques that 0005/0007 made network-scoped.
 //
 // Requires a live Postgres with schema.sql + migrations applied — run via
 // `pnpm test:integration`. Every test runs in a rolled-back transaction
@@ -53,12 +60,14 @@ describe('migration triggers and constraints (integration)', function migrationG
             [id],
           ),
         ).to.equal(1);
-        await expectRejected(
-          db(),
-          `UPDATE ${table} SET network_family = 'bitcoin' WHERE id = $1`,
-          [id],
-          { code: SQLSTATE.checkViolation },
-        );
+        for (const bad of ['ethereum', 'EVM', '']) {
+          await expectRejected(
+            db(),
+            `UPDATE ${table} SET network_family = $2 WHERE id = $1`,
+            [id, bad],
+            { code: SQLSTATE.checkViolation },
+          );
+        }
       });
     }
   });
@@ -177,7 +186,7 @@ describe('migration triggers and constraints (integration)', function migrationG
     });
   });
 
-  describe('0020 one on-chain escrow id per trade (network-scoped since 0005/0007)', () => {
+  describe('0020 one on-chain escrow id per trade and network (schema.sql form)', () => {
     it('rejects a second escrow with the same trade, on-chain id and network', async () => {
       const tradeId = await insertTrade(db(), { networkId: devnet });
       await insertEscrow(db(), { tradeId, networkId: devnet, onchainEscrowId: '42' });
@@ -195,6 +204,62 @@ describe('migration triggers and constraints (integration)', function migrationG
       const tradeId = await insertTrade(db(), { networkId: devnet });
       await insertEscrow(db(), { tradeId, networkId: devnet });
       await insertEscrow(db(), { tradeId, networkId: devnet });
+    });
+  });
+
+  describe('0008/0013/0019 foreign keys from transactions, trade_cancellations, escrow_id_mapping', () => {
+    const missing = 2_147_483_000;
+
+    it('0008: transactions.related_trade_id and related_escrow_db_id must exist', async () => {
+      const tradeId = await insertTrade(db(), { networkId: devnet });
+      const escrowId = await insertEscrow(db(), { tradeId, networkId: devnet });
+      const insert = `INSERT INTO transactions
+        (network_id, transaction_hash, type, related_trade_id, related_escrow_db_id)
+        VALUES ($1, $2, 'OTHER', $3, $4)`;
+      await expectAccepted(db(), insert, [devnet, 'fk-ok', tradeId, escrowId]);
+      await expectRejected(db(), insert, [devnet, 'fk-trade', missing, null], {
+        code: SQLSTATE.foreignKeyViolation,
+      });
+      await expectRejected(db(), insert, [devnet, 'fk-escrow', null, missing], {
+        code: SQLSTATE.foreignKeyViolation,
+      });
+    });
+
+    it('0013: trade_cancellations.trade_id must exist', async () => {
+      const tradeId = await insertTrade(db(), { networkId: devnet });
+      const insert = `INSERT INTO trade_cancellations (trade_id, network_id, actor, deadline_field)
+        VALUES ($1, $2, 'system', 'leg1_escrow_deposit_deadline')`;
+      await expectAccepted(db(), insert, [tradeId, devnet]);
+      await expectRejected(db(), insert, [missing, devnet], {
+        code: SQLSTATE.foreignKeyViolation,
+      });
+    });
+
+    it('0019: escrow_id_mapping needs an existing escrow and one blockchain id per network', async () => {
+      const tradeId = await insertTrade(db(), { networkId: devnet });
+      const escrowId = await insertEscrow(db(), { tradeId, networkId: devnet });
+      const insert = `INSERT INTO escrow_id_mapping (blockchain_id, database_id, network_id)
+        VALUES ('chain-7', $1, $2)`;
+      await expectAccepted(db(), insert, [escrowId, devnet]);
+      await expectAccepted(db(), insert, [escrowId, mainnet]);
+      await expectRejected(db(), insert, [escrowId, devnet], { code: SQLSTATE.uniqueViolation });
+      await expectRejected(
+        db(),
+        `INSERT INTO escrow_id_mapping (blockchain_id, database_id, network_id)
+         VALUES ('chain-8', $1, $2)`,
+        [missing, devnet],
+        { code: SQLSTATE.foreignKeyViolation },
+      );
+    });
+  });
+
+  describe('0034 cloudflare_ip_bans one row per IP', () => {
+    it('accepts distinct IPs and rejects a duplicate', async () => {
+      const insert = `INSERT INTO cloudflare_ip_bans (ip_address, ban_reason, pattern_matched, expires_at)
+        VALUES ($1, 'test', 'test', NOW() + INTERVAL '1 hour')`;
+      await expectAccepted(db(), insert, ['192.0.2.1']);
+      await expectAccepted(db(), insert, ['192.0.2.2']);
+      await expectRejected(db(), insert, ['192.0.2.1'], { code: SQLSTATE.uniqueViolation });
     });
   });
 

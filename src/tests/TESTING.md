@@ -30,7 +30,7 @@ The guard runs for every Mocha entrypoint that loads `.mocharc.json` or `.mochar
 
 ## Migration Tests and Test Data
 
-Every migration that installs a trigger or constraint has a test in [migrationGuards.integration.test.ts](./migrationGuards.integration.test.ts) (the status history migration's is [statusHistory.integration.test.ts](./statusHistory.integration.test.ts)). Each test asserts the path the migration allows and the path it rejects. A new trigger or constraint migration adds a `describe` there.
+Every migration that installs a guard (a CHECK, unique index, foreign key, or a trigger that rejects or locks rows) has a test in [migrationGuards.integration.test.ts](./migrationGuards.integration.test.ts). The status history migration's test is [statusHistory.integration.test.ts](./statusHistory.integration.test.ts). Plain `updated_at` triggers are not guards and have no test. Each test asserts the path the guard allows and the path it rejects, against the canonical schema (schema.sql plus later migrations). A new guard migration adds a `describe` there.
 
 - **Harness:** [utils/migrationHarness.ts](./utils/migrationHarness.ts). `useRollbackClient()` gives a `describe` one client and wraps every test in `BEGIN`/`ROLLBACK`, so nothing persists — finalized and history rows cannot be deleted afterwards. `expectRejected` asserts the SQLSTATE inside a savepoint, so the test transaction stays usable.
 - **Fixtures:** [utils/dbFixtures.ts](./utils/dbFixtures.ts) builds minimal valid accounts, offers, trades, escrows and transactions. Tests and the seed script share it.

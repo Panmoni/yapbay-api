@@ -9,9 +9,9 @@
 #   - gh CLI authenticated (gh auth status)
 #   - pnpm on PATH (from corepack)
 #
-# Exits 0 whether or not vulnerabilities are found — the signal is the
-# issue/comment, not the exit code. The systemd unit can still see stderr
-# via journald if the script itself crashes.
+# Exits 0 when the audit is clean or an issue/comment was filed — the signal
+# is the issue, not the exit code. Exits 2 when the audit gate could not run
+# (transient: registry down, gate crashed); journald keeps the output.
 
 set -uo pipefail
 
@@ -37,7 +37,9 @@ fi
 # it could not run (registry unreachable, bad allowlist, unparseable output).
 # Treat 2 as transient so it does not spam the issue tracker; journald keeps
 # the output.
-if [ "$pnpm_exit" -ne 1 ]; then
+# `pnpm run` also maps a crash before the gate starts (ts-node missing,
+# script missing) to exit 1, so a finding also needs the gate's FAIL line.
+if [ "$pnpm_exit" -ne 1 ] || ! printf '%s' "$pnpm_out" | grep -q '^audit-gate: FAIL'; then
   echo "audit-notify: audit gate could not run (exit=$pnpm_exit)."
   echo "--- output ---"
   printf '%s\n' "$pnpm_out"
@@ -46,7 +48,7 @@ if [ "$pnpm_exit" -ne 1 ]; then
   exit 2
 fi
 
-echo "audit-notify: vulnerabilities detected (pnpm_exit=$pnpm_exit)."
+echo "audit-notify: audit gate failed (blocking advisories or expired allowlist entries)."
 
 ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 host=$(hostname)
@@ -56,7 +58,9 @@ host=$(hostname)
 pnpm_safe=$(printf '%s' "$pnpm_out" | sed 's/```/`` `/g')
 
 body=$(cat <<EOF
-Scheduled audit on \`${host}\` at \`${ts}\` found moderate+ severity vulnerabilities.
+Scheduled audit on \`${host}\` at \`${ts}\` failed the audit gate: moderate+
+advisories not on the allowlist, or expired allowlist entries (see EXPIRED /
+BLOCKING lines below).
 
 ### audit gate
 \`\`\`

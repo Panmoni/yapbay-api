@@ -79,7 +79,9 @@ function main(): number {
 
   let report: AuditReport;
   try {
-    report = parseAuditReport(JSON.parse(audit.stdout), audit.status);
+    // Tolerate any notice pnpm prints before the JSON body.
+    const jsonStart = audit.stdout.indexOf('{');
+    report = parseAuditReport(JSON.parse(audit.stdout.slice(jsonStart)), audit.status);
   } catch (error) {
     console.error(
       `audit-gate: pnpm audit did not produce a usable report (${error instanceof Error ? error.message : String(error)}):`,

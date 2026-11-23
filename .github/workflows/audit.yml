@@ -38,15 +38,24 @@ jobs:
         # fails on any unlisted moderate+ advisory or expired allowlist entry.
         # Only the retired quick-audit endpoint (HTTP 410) is a warning; any
         # other audit error fails the job.
+        # Exit 1 with the gate's FAIL line is a finding and opens a [security]
+        # issue. Anything else (exit 2, or a crash before the gate starts)
+        # fails the job without filing an issue, so an outage never reads
+        # as a vulnerability.
         run: |
-          set -o pipefail
+          set +e
           pnpm run -s audit:gate --audit-level moderate 2>&1 | tee pnpm-audit.txt
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -eq 1 ] && grep -q '^audit-gate: FAIL' pnpm-audit.txt; then
+            echo "finding=true" >> "$GITHUB_OUTPUT"
+          fi
+          exit "$rc"
 
       # On failure, open a GitHub issue tagged [security]. GitHub's
       # notification system emails me@georgedonnelly.com when the configured
       # account owner's notification email is set to that address.
       - name: Open issue on audit failure
-        if: failure()
+        if: failure() && steps.pnpm_audit.outputs.finding == 'true'
         uses: actions/github-script@d746ffe35508b1917358783b479e04febd2b8f71 # v9.0.0
         with:
           script: |
@@ -128,7 +137,7 @@ jobs:
       #   SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS
       # Without them this step silently skips (see job-level HAS_SMTP env).
       - name: Email me@georgedonnelly.com on audit failure
-        if: failure() && env.HAS_SMTP == 'true'
+        if: failure() && steps.pnpm_audit.outputs.finding == 'true' && env.HAS_SMTP == 'true'
         uses: dawidd6/action-send-mail@2cea9617b09d79a095af21254fbcb7ae95903dde  # v3.12.0
         with:
           server_address: ${{ secrets.SMTP_HOST }}

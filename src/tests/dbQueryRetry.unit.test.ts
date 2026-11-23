@@ -13,16 +13,20 @@ const { default: pool, isReplaySafeRead, query } = db;
 // many times each statement reached the "server".
 function installResettingPool() {
   const sent: string[] = [];
+  const released: (Error | undefined)[] = [];
   const original = pool.connect.bind(pool);
   (pool as unknown as { connect: () => Promise<unknown> }).connect = async () => ({
     query: async (text: string) => {
       sent.push(text);
       throw Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
     },
-    release: () => {},
+    release: (err?: Error) => {
+      released.push(err);
+    },
   });
   return {
     sent,
+    released,
     restore: () => {
       (pool as unknown as { connect: typeof original }).connect = original;
     },
@@ -44,6 +48,9 @@ describe('query() retry after a connection reset', () => {
     const err = await query(insert, [1]).catch((e: unknown) => e);
     expect((err as { code?: string }).code).to.equal('ECONNRESET');
     expect(fake.sent).to.deep.equal([insert]);
+    // The dead client is destroyed, not returned to the pool.
+    expect(fake.released).to.have.length(1);
+    expect(fake.released[0]).to.equal(err);
   });
 
   it('re-sends a read up to 3 times', async () => {

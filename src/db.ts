@@ -112,11 +112,15 @@ export interface QueryOptions {
 export async function query(text: string, params?: unknown[], options: QueryOptions = {}) {
   // Writes get one attempt: after a reset we cannot know whether Postgres
   // committed, and a replay can duplicate a row or hit 23505 on its own insert.
-  let retries = options.idempotent || isReplaySafeRead(text) ? MAX_ATTEMPTS : 1;
+  const attempts = options.idempotent || isReplaySafeRead(text) ? MAX_ATTEMPTS : 1;
+  let retries = attempts;
   let lastError: Error | unknown = null;
 
   while (retries > 0) {
     const client = await pool.connect();
+    // Set on a connection error so release() destroys the client instead of
+    // returning a dead socket to the pool.
+    let broken: Error | undefined;
     try {
       const res = await client.query(text, params);
       return res.rows;
@@ -134,6 +138,7 @@ export async function query(text: string, params?: unknown[], options: QueryOpti
         throw err;
       }
 
+      broken = err instanceof Error ? err : new Error(String(err));
       retries--;
       if (retries > 0) {
         console.log(`[DB] Transient error, retrying... (${retries} attempts left)`);
@@ -141,12 +146,20 @@ export async function query(text: string, params?: unknown[], options: QueryOpti
         await new Promise((resolve) => setTimeout(resolve, (MAX_ATTEMPTS - retries) * 200));
       }
     } finally {
-      client.release();
+      client.release(broken);
     }
   }
 
-  // If we get here, we've exhausted all attempts
-  console.error('[DB] Query failed on a transient error, not retrying further:', lastError);
+  if (attempts === 1) {
+    // Single-attempt statements are writes: the reset may have come after the
+    // commit, so the operator must check the row before re-running anything.
+    console.error(
+      '[DB] Write failed on a connection error after 1 attempt; not retried, commit state UNKNOWN:',
+      lastError,
+    );
+  } else {
+    console.error(`[DB] Query failed on a connection error after ${attempts} attempts:`, lastError);
+  }
   throw lastError;
 }
 

@@ -165,24 +165,24 @@ describe('schema drift helpers', () => {
   describe('assertLocalUrl', () => {
     it('accepts local hosts', () => {
       for (const u of [
-        'postgres://u:p@localhost:5432/x_test',
-        'postgres://u:p@127.0.0.1:55432/x_test',
-        'postgres://u:p@[::1]:5432/x_test',
+        'postgres://yapbay:yapbay@localhost:5432/x_test',
+        'postgres://yapbay:yapbay@127.0.0.1:55432/x_test',
+        'postgres://yapbay:yapbay@[::1]:5432/x_test',
       ]) {
         expect(() => drift.assertLocalUrl(u)).to.not.throw();
       }
     });
 
     it('refuses any other host', () => {
-      expect(() => drift.assertLocalUrl('postgres://u:p@db.example.com:5432/yapbay')).to.throw(
-        /non-local/,
-      );
+      expect(() =>
+        drift.assertLocalUrl('postgres://yapbay:yapbay@db.example.com:5432/yapbay'),
+      ).to.throw(/non-local/);
     });
   });
 
   it('databaseUrl swaps only the database name', () => {
-    expect(drift.databaseUrl('postgres://u:p@127.0.0.1:55432/yapbay_test', 'other_test')).to.equal(
-      'postgres://u:p@127.0.0.1:55432/other_test',
-    );
+    expect(
+      drift.databaseUrl('postgres://yapbay:yapbay@127.0.0.1:55432/yapbay_test', 'other_test'),
+    ).to.equal('postgres://yapbay:yapbay@127.0.0.1:55432/other_test');
   });
 });

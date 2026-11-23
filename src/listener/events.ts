@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as dotenv from 'dotenv';
 import type { LogDescription, ParamType } from 'ethers';
+import { withAuditContext } from '../auditContext';
 import { CeloService } from '../celo';
 import pool, { decimalMath, query, recordTransaction, type TransactionType } from '../db';
 import { NetworkService } from '../services/networkService';
@@ -46,7 +47,12 @@ export async function startEventListener() {
   // Listen to all logs from this contract
   const filter = { address: defaultNetwork.contractAddress };
 
-  wsProvider.on(filter, async (log: ContractLog) => {
+  // Each write the handler makes runs in its own transaction with source
+  // 'listener' (see query() in src/db.ts).
+  const onContractLog = (handler: (log: ContractLog) => Promise<void>) =>
+    wsProvider.on(filter, withAuditContext({ source: 'listener' }, handler));
+
+  onContractLog(async (log: ContractLog) => {
     try {
       const parsed = contract.interface.parseLog(log) as LogDescription;
       if (!parsed) {

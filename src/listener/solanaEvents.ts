@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { BorshCoder, EventParser } from '@coral-xyz/anchor';
 import { Connection, type ParsedTransactionWithMeta, PublicKey } from '@solana/web3.js';
+import { withAuditContext } from '../auditContext';
 import { query, recordTransaction, type TransactionType } from '../db';
 import { SolanaService } from '../services/solanaService';
 import type { NetworkConfig } from '../types/networks';
@@ -148,7 +149,8 @@ export class SolanaEventListener {
       this.subscriptionId = await breaker.fire(async () =>
         this.connection.onLogs(
           this.programId!,
-          (logs, context) => {
+          // Writes made while handling the log record source 'listener'.
+          withAuditContext({ source: 'listener' }, (logs, context) => {
             this.parseTransactionLogs(
               {
                 slot: context.slot,
@@ -158,7 +160,7 @@ export class SolanaEventListener {
               } as any,
               logs.signature,
             );
-          },
+          }),
           'confirmed',
         ),
       );

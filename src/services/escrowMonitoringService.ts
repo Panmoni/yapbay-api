@@ -1,6 +1,7 @@
 import { type Keypair, PublicKey } from '@solana/web3.js';
 import * as dotenv from 'dotenv';
 import { ethers } from 'ethers';
+import { type AuditContext, applyAuditSettings, runWithAuditContext } from '../auditContext';
 import { CeloService } from '../celo';
 import pool, { recordBalanceValidation, syncEscrowBalance } from '../db';
 import type { YapBayEscrow } from '../types/YapBayEscrow';
@@ -53,6 +54,10 @@ interface AutoCancellationResult {
 /**
  * Service to monitor blockchain escrows and automatically cancel expired ones
  */
+// Status history source for every write the monitor makes; the Solana
+// auto-cancel it drives records its own ('solana_auto_cancel').
+const ESCROW_MONITOR: AuditContext = { source: 'escrow_monitor' };
+
 export class EscrowMonitoringService {
   private contract?: YapBayEscrow;
   private arbitratorWallet?: ethers.Wallet;
@@ -116,6 +121,10 @@ export class EscrowMonitoringService {
    * Main monitoring function to check for and cancel expired escrows
    */
   async monitorAndCancelExpiredEscrows(): Promise<void> {
+    return runWithAuditContext(ESCROW_MONITOR, () => this.checkExpiredEscrows());
+  }
+
+  private async checkExpiredEscrows(): Promise<void> {
     const network = await NetworkService.getNetworkById(this.networkId);
     const networkName = network ? network.name : `Network ${this.networkId}`;
 
@@ -467,6 +476,7 @@ export class EscrowMonitoringService {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      await applyAuditSettings(client, ESCROW_MONITOR);
 
       for (const result of results) {
         await client.query(
@@ -507,6 +517,10 @@ export class EscrowMonitoringService {
    * Validate balance consistency across database and contract
    */
   async validateAllEscrowBalances(): Promise<void> {
+    return runWithAuditContext(ESCROW_MONITOR, () => this.validateBalances());
+  }
+
+  private async validateBalances(): Promise<void> {
     console.log('[EscrowMonitor] Starting balance validation check');
 
     if (!this.contract) {

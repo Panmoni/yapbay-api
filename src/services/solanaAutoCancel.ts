@@ -7,6 +7,7 @@ import {
   TransactionInstruction,
 } from '@solana/web3.js';
 import type { PoolClient } from 'pg';
+import { applyAuditSettings } from '../auditContext';
 import idlJson from '../contracts/solana/idl.json';
 import pool from '../db';
 import {
@@ -473,6 +474,7 @@ async function recordSuccess(
   let broken = false;
   try {
     await client.query('BEGIN');
+    await applyAuditSettings(client, { source: 'solana_auto_cancel' });
     await client.query(
       `INSERT INTO contract_auto_cancellations
          (escrow_id, network_id, transaction_hash, status)

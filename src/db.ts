@@ -1,4 +1,5 @@
-import { Pool, type PoolClient } from 'pg';
+import { Pool, type PoolClient, type QueryResult } from 'pg';
+import { applyAuditSettings, currentAuditContext } from './auditContext';
 import { env } from './config/env';
 import { decimalMath as _decimalMath } from './utils/decimalMath';
 
@@ -56,6 +57,9 @@ export async function withTransaction<T>(callback: (client: PoolClient) => Promi
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    // yapbay.actor / yapbay.source for the status history triggers, from the
+    // caller's audit context (src/auditContext.ts); no-op without one.
+    await applyAuditSettings(client);
     const result = await callback(client);
     await client.query('COMMIT');
     return result;
@@ -112,7 +116,12 @@ export interface QueryOptions {
 export async function query(text: string, params?: unknown[], options: QueryOptions = {}) {
   // Writes get one attempt: after a reset we cannot know whether Postgres
   // committed, and a replay can duplicate a row or hit 23505 on its own insert.
-  const attempts = options.idempotent || isReplaySafeRead(text) ? MAX_ATTEMPTS : 1;
+  const readOnly = isReplaySafeRead(text);
+  const attempts = options.idempotent || readOnly ? MAX_ATTEMPTS : 1;
+  // A write under an audit context runs in its own transaction, so the
+  // transaction-local yapbay.actor / yapbay.source reach the status history
+  // triggers. Autocommit would drop them.
+  const audit = readOnly ? undefined : currentAuditContext();
   let retries = attempts;
   let lastError: Error | unknown = null;
 
@@ -121,11 +130,31 @@ export async function query(text: string, params?: unknown[], options: QueryOpti
     // Set on a connection error so release() destroys the client instead of
     // returning a dead socket to the pool.
     let broken: Error | undefined;
+    let inTransaction = false;
     try {
-      const res = await client.query(text, params);
+      let res: QueryResult;
+      if (audit) {
+        await client.query('BEGIN');
+        inTransaction = true;
+        await applyAuditSettings(client, audit);
+        res = await client.query(text, params);
+        await client.query('COMMIT');
+        inTransaction = false;
+      } else {
+        res = await client.query(text, params);
+      }
       return res.rows;
     } catch (err) {
       lastError = err;
+      if (inTransaction) {
+        try {
+          await client.query('ROLLBACK');
+        } catch (rollbackError) {
+          // Never hand a client stuck in a transaction back to the pool.
+          broken =
+            rollbackError instanceof Error ? rollbackError : new Error(String(rollbackError));
+        }
+      }
       // Check if this is a transient error that we should retry
       const isTransientError =
         (err as { code?: string }).code === 'ECONNRESET' ||

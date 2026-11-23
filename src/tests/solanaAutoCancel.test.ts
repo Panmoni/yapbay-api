@@ -399,6 +399,14 @@ describe('Solana auto-cancel: monitor run against the DB', () => {
     expect(attempts[0].transaction_hash).to.equal(attempts[1].transaction_hash);
     expect(attempts[1].network_id).to.equal(networkId);
 
+    // recordSuccess names itself in the status history (PAN-526).
+    const { rows: history } = await pool.query(
+      `SELECT actor, source FROM escrow_status_history
+        WHERE escrow_id = $1 AND new_state = 'AUTO_CANCELLED'`,
+      [expired.dbId],
+    );
+    expect(history).to.deep.equal([{ actor: null, source: 'solana_auto_cancel' }]);
+
     const { rows: esc } = await pool.query(
       'SELECT id, state, current_balance FROM escrows WHERE id = ANY($1) ORDER BY id',
       [[expired.dbId, fresh.dbId, paid.dbId]],

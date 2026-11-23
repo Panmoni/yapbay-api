@@ -1,10 +1,11 @@
 import type { Request as ExpressRequest, NextFunction, Response } from 'express';
 import jwt from 'jsonwebtoken';
 import jwksClient from 'jwks-rsa';
+import { runWithAuditContext } from '../auditContext';
 import type { NetworkConfig } from '../types/networks';
 import { AppError } from '../utils/appError';
 import { sendAppError } from '../utils/errorResponse';
-import type { CustomJwtPayload } from '../utils/jwtUtils';
+import { type CustomJwtPayload, getWalletAddressFromJWT } from '../utils/jwtUtils';
 
 // Extend Express Request interface to use existing NetworkConfig
 export interface AuthenticatedRequest extends ExpressRequest {
@@ -77,7 +78,11 @@ export const requireJWT = (req: AuthenticatedRequest, res: Response, next: NextF
       return;
     }
     req.user = decoded as CustomJwtPayload;
-    next();
+    // The status history actor: wallet, else the token subject. Run the rest
+    // of the chain inside the context explicitly; the JWKS callback may not
+    // carry the request's async context.
+    const actor = getWalletAddressFromJWT(req) ?? req.user.sub;
+    runWithAuditContext({ source: 'api', actor }, next);
   });
 };
 

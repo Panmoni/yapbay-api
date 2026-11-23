@@ -8,6 +8,7 @@ import cors from 'cors';
 import express from 'express';
 import helmet from 'helmet';
 import cron from 'node-cron';
+import { apiAuditContext } from './auditContext';
 import pool, { warmPool } from './db';
 import { fetchSolanaEscrowBalance } from './jobs/fetchSolanaEscrowBalance';
 import { reconcileEscrowBalances } from './jobs/reconcileEscrowBalances';
@@ -366,6 +367,8 @@ async function startServer(): Promise<void> {
   // ── 13. Routes ─────────────────────────────────────────────────────────
   // Includes the health router at /health: /health (full status),
   // /health/live (liveness) and /health/ready (readiness).
+  // Status history source 'api' for every route write (src/auditContext.ts).
+  app.use(apiAuditContext);
   app.use('/', routes);
 
   // ── 14. Global error handler ───────────────────────────────────────────

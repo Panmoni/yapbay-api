@@ -1,3 +1,4 @@
+import { applyAuditSettings } from '../auditContext';
 import pool from '../db';
 import { NetworkService } from './networkService';
 
@@ -83,6 +84,7 @@ export async function expireDeadlinesForNetwork(networkId: number): Promise<void
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    await applyAuditSettings(client, { source: 'deadline' });
 
     let totalCancelled = 0;
 

@@ -16,11 +16,12 @@
 const { compareMigrationNames } = require('./migrationNames');
 
 // The last migration the check does not replay. Every migration after it must
-// be reflected in schema.sql. Move it forward only when schema.sql has been
-// synced with every migration up to the new value.
-// Known gap: schema.sql does not yet reflect migrations 0028 through this
-// baseline (PAN-525), so a new migration that alters one of those objects
-// fails here until that sync lands.
+// be reflected in schema.sql. Never move it forward to make drift pass: fold
+// the migration into schema.sql instead.
+// Known gap: when this check landed, schema.sql already lacked migrations
+// 0028 through this baseline (PAN-525 syncs them), so the baseline starts at
+// the newest migration of that day. Until the sync lands, a new migration that
+// alters one of those objects fails here.
 const SCHEMA_SQL_SYNCED_THROUGH = '20261123-132523-add-status-history-tables.sql';
 
 /**

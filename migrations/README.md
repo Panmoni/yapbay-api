@@ -52,17 +52,21 @@ During a rolling deploy the old container keeps serving while the new one
 migrates. Above its `-- DOWN` marker, a timestamped migration fails the check
 when it:
 
-- drops a column (`DROP [COLUMN]` in an `ALTER TABLE`), a table, a view, a
-  function, a type or a schema
+- drops a column (`DROP [COLUMN]` in an `ALTER [FOREIGN] TABLE`, or a type
+  attribute), a table, a view, a function, a type, a schema, a sequence or a
+  domain
 - renames anything (`RENAME`)
 - changes a column type (`ALTER [COLUMN] … TYPE`; a static scan cannot tell
   widening from narrowing, so every type change counts)
-- makes a column `SET NOT NULL`
+- sets anything `NOT NULL`
 
-Comments and quoted text do not count. The check does not catch every hazard
-(an `ADD COLUMN … NOT NULL` with no default also breaks old inserts), so review
-still matters. If the change is safe, say why in the file, above `-- DOWN`. One
-acknowledgement covers the whole file:
+Comments and quoted text do not count, except inside a function body or `DO`
+block, which is scanned as code. A `DROP FUNCTION IF EXISTS` before a
+`CREATE FUNCTION` with a new signature counts too: acknowledge it. The check
+does not catch every hazard (an `ADD COLUMN … NOT NULL` with no default also
+breaks old inserts), so review still matters. If the change is safe, say why
+in a comment on its own line above `-- DOWN`. One acknowledgement covers the
+whole file:
 
 ```sql
 -- breaking-change-ack: no released code reads accounts.legacy_flag since v1.4

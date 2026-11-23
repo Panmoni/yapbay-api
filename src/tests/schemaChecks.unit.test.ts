@@ -151,9 +151,48 @@ describe('breaking-change check', () => {
         'DROP TABLE',
       ]);
     });
+
+    it('sees a statement after a -- inside a string in a function body', () => {
+      expect(kinds("DO $$ BEGIN RAISE NOTICE 'a--b'; DROP TABLE t; END $$;")).to.deep.equal([
+        'DROP TABLE',
+      ]);
+      expect(
+        kinds('DO $$ BEGIN RAISE NOTICE $q$x -- y$q$; DROP TABLE t; END $$;'),
+      ).to.have.length.greaterThan(0);
+    });
+
+    it('does not end an ALTER TABLE at a ; inside a dollar-quoted literal', () => {
+      expect(kinds('ALTER TABLE a ADD COLUMN b text DEFAULT $$x;y$$, DROP c;')).to.deep.equal([
+        'DROP COLUMN',
+      ]);
+    });
+
+    it('covers ALTER FOREIGN TABLE, type attributes and non-ASCII column names', () => {
+      expect(kinds('ALTER FOREIGN TABLE f DROP COLUMN c;')).to.deep.equal(['DROP COLUMN']);
+      expect(kinds('ALTER TYPE t DROP ATTRIBUTE a;')).to.deep.equal(['DROP COLUMN']);
+      expect(kinds('ALTER TYPE t ALTER ATTRIBUTE a TYPE int;')).to.deep.equal([
+        'column type change (possible narrowing)',
+      ]);
+      expect(kinds('ALTER TABLE a ALTER COLUMN café TYPE int;')).to.deep.equal([
+        'column type change (possible narrowing)',
+      ]);
+    });
+
+    it('catches dropped sequences and domains, and ALTER DOMAIN ... SET NOT NULL', () => {
+      expect(kinds('DROP SEQUENCE s;')).to.have.length(1);
+      expect(kinds('DROP DOMAIN d;')).to.have.length(1);
+      expect(kinds('ALTER DOMAIN d SET NOT NULL;')).to.deep.equal(['SET NOT NULL']);
+    });
   });
 
   describe('hasAck', () => {
+    it('ignores an acknowledgement inside a block comment or a string', () => {
+      expect(breaking.hasAck('/*\n-- breaking-change-ack: old note\n*/\nSELECT 1;\n')).to.equal(
+        false,
+      );
+      expect(breaking.hasAck("SELECT '\n-- breaking-change-ack: x\n';\n")).to.equal(false);
+    });
+
     it('needs a reason after the marker', () => {
       expect(breaking.hasAck('-- breaking-change-ack: old code never reads it\n')).to.equal(true);
       expect(breaking.hasAck('-- breaking-change-ack:\n')).to.equal(false);

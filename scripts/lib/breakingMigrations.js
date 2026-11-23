@@ -5,68 +5,86 @@
  * During a rolling deploy the old container keeps serving while the new one
  * migrates. A migration that drops or renames something the old code reads,
  * changes a column's type, or makes a column NOT NULL breaks the old
- * container. Such a migration must say so with an acknowledgement comment
- * above its `-- DOWN` marker:
+ * container. Such a migration must say so with an acknowledgement comment,
+ * on its own line above its `-- DOWN` marker:
  *
  *   -- breaking-change-ack: <why this is safe, or how the deploy handles it>
  *
  * One acknowledgement covers the whole file. Only timestamped migrations are
  * checked: the legacy NNNN- set is frozen and already applied everywhere.
+ *
+ * The scan errs toward flagging: text inside a function body or DO block is
+ * scanned as code, comments included, so a false positive needs an ack and a
+ * real breaking statement is never hidden.
  */
 
 // Same marker scripts/migrate.js splits on.
 const DOWN_MARKER_REGEX = /^-- DOWN\b/m;
 
-const ACK_PATTERN = /^[ \t]*--[ \t]*breaking-change-ack:[ \t]*\S/im;
+const ACK_PATTERN = /^--[ \t]*breaking-change-ack:[ \t]*\S/i;
 
-const IDENT = String.raw`(?:"[^"]*"|[A-Za-z_][\w$]*)`;
+// A quoted identifier, or any unquoted run (Postgres allows non-ASCII names).
+const IDENT = String.raw`(?:"[^"]*"|[^\s,;()"]+)`;
+const TYPE_CHANGE = 'column type change (possible narrowing)';
 
 // Rules that apply anywhere in the file.
 const GLOBAL_RULES = [
   { kind: 'DROP TABLE', pattern: /\bDROP\s+TABLE\b/gi },
   {
-    kind: 'DROP VIEW/FUNCTION/TYPE/SCHEMA',
-    pattern: /\bDROP\s+(?:MATERIALIZED\s+VIEW|VIEW|FUNCTION|PROCEDURE|TYPE|SCHEMA)\b/gi,
+    kind: 'DROP VIEW/FUNCTION/TYPE/SCHEMA/SEQUENCE/DOMAIN',
+    pattern:
+      /\bDROP\s+(?:MATERIALIZED\s+VIEW|VIEW|FUNCTION|PROCEDURE|TYPE|SCHEMA|SEQUENCE|DOMAIN)\b/gi,
   },
   { kind: 'RENAME', pattern: /\bRENAME\b/gi },
+  { kind: 'SET NOT NULL', pattern: /\bSET\s+NOT\s+NULL\b/gi },
+  // Composite type attributes: ALTER TYPE t DROP / ALTER ATTRIBUTE.
+  { kind: 'DROP COLUMN', pattern: /\bDROP\s+ATTRIBUTE\b/gi },
+  {
+    kind: TYPE_CHANGE,
+    pattern: new RegExp(
+      String.raw`\bALTER\s+ATTRIBUTE\s+${IDENT}\s+(?:SET\s+DATA\s+)?TYPE\b`,
+      'gi',
+    ),
+  },
 ];
 
-// Rules that apply only inside an ALTER TABLE statement, where COLUMN is
-// optional: `DROP [COLUMN] [IF EXISTS] c`, `ALTER [COLUMN] c [SET DATA] TYPE t`.
+// Rules that apply only inside an ALTER [FOREIGN] TABLE statement, where
+// COLUMN is optional: `DROP [COLUMN] [IF EXISTS] c`, `ALTER [COLUMN] c TYPE t`.
+const ALTER_TABLE_HEAD = /\bALTER\s+(?:FOREIGN\s+)?TABLE\b/gi;
 const ALTER_TABLE_RULES = [
   {
     kind: 'DROP COLUMN',
     pattern:
-      /\bDROP\s+(?:COLUMN\s+)?(?!(?:CONSTRAINT|DEFAULT|NOT|IDENTITY|EXPRESSION|ROW|TRIGGER)\b)(?=[A-Za-z_"])/gi,
+      /\bDROP\s+(?:COLUMN\s+)?(?!(?:CONSTRAINT|DEFAULT|NOT|IDENTITY|EXPRESSION|ROW|TRIGGER|ATTRIBUTE)\b)(?=[^\s,;()])/gi,
   },
   {
-    // A static scan cannot tell a widening from a narrowing without the old
-    // type, so every column type change counts.
-    kind: 'column type change (possible narrowing)',
+    kind: TYPE_CHANGE,
     pattern: new RegExp(
       String.raw`\bALTER\s+(?:COLUMN\s+)?${IDENT}\s+(?:SET\s+DATA\s+)?TYPE\b`,
       'gi',
     ),
   },
-  { kind: 'SET NOT NULL', pattern: /\bSET\s+NOT\s+NULL\b/gi },
 ];
 
 const DOLLAR_QUOTE = /\$([A-Za-z_][A-Za-z0-9_]*)?\$/y;
 
 /**
- * Blanks out comments and quoted text while keeping every newline, so match
- * offsets still map to the right line. Handles '...' strings (with '' and,
- * after an E prefix, backslash escapes), "..." identifiers, -- line comments
- * and nested block comments.
+ * Blanks out comments and quoted text while keeping every character offset,
+ * so a match position in the result maps to the same line in the input.
+ * Handles '...' strings (with '' and, after an E prefix, backslash escapes),
+ * "..." identifiers, -- line comments and nested block comments.
  *
  * A dollar-quoted body may be code (a function or DO block, where a DROP
- * still runs) or text (a COMMENT), so it stays visible, with only its line
- * comments blanked and no quote tracking: an apostrophe in it cannot swallow
- * the rest of the file.
+ * still runs) or text (a COMMENT). By default it stays visible as-is, with no
+ * quote or comment tracking, so nothing in it can hide later statements.
+ *
+ * @param {string} sql
+ * @param {{ blankDollarBodies?: boolean, onLineComment?: (text: string, ownLine: boolean) => void }} [opts]
+ *   blankDollarBodies: blank dollar-quoted bodies too (used to find statement ends)
+ *   onLineComment: called for each top-level -- comment
  */
-function blankCommentsAndStrings(sql) {
+function blankCommentsAndStrings(sql, opts = {}) {
   const blank = (s) => s.replace(/[^\n]/g, ' ');
-  const blankLineComments = (s) => s.replace(/--[^\n]*/g, (c) => blank(c));
   let out = '';
   let i = 0;
   while (i < sql.length) {
@@ -75,6 +93,10 @@ function blankCommentsAndStrings(sql) {
     if (sql.startsWith('--', i)) {
       const end = sql.indexOf('\n', i);
       const stop = end === -1 ? sql.length : end;
+      if (opts.onLineComment) {
+        const lineStart = sql.lastIndexOf('\n', i - 1) + 1;
+        opts.onLineComment(sql.slice(i, stop), sql.slice(lineStart, i).trim() === '');
+      }
       out += blank(sql.slice(i, stop));
       i = stop;
       continue;
@@ -105,7 +127,8 @@ function blankCommentsAndStrings(sql) {
         const bodyStart = i + tag.length;
         const close = sql.indexOf(tag, bodyStart);
         const bodyEnd = close === -1 ? sql.length : close;
-        out += tag + blankLineComments(sql.slice(bodyStart, bodyEnd));
+        const body = sql.slice(bodyStart, bodyEnd);
+        out += tag + (opts.blankDollarBodies ? blank(body) : body);
         if (close !== -1) {
           out += tag;
         }
@@ -130,7 +153,7 @@ function blankCommentsAndStrings(sql) {
         }
       }
       // Identifiers are blanked too: "rename" as a column name is not a RENAME.
-      out += ch + blank(sql.slice(i + 1, j)) + (closed ? ch : '');
+      out += ch + blank(sql.slice(i + 1, Math.min(j, sql.length))) + (closed ? ch : '');
       i = closed ? j + 1 : sql.length;
       continue;
     }
@@ -154,7 +177,11 @@ function lineAt(text, offset) {
  * @returns {{ kind: string, line: number }[]} breaking statements in the up section
  */
 function findBreakingChanges(sql) {
-  const code = blankCommentsAndStrings(upSection(sql));
+  const up = upSection(sql);
+  const code = blankCommentsAndStrings(up);
+  // Same offsets, with dollar-quoted bodies blanked: a `;` inside one does not
+  // end the statement around it.
+  const skeleton = blankCommentsAndStrings(up, { blankDollarBodies: true });
   const found = [];
   for (const { kind, pattern } of GLOBAL_RULES) {
     for (const m of code.matchAll(pattern)) {
@@ -162,9 +189,9 @@ function findBreakingChanges(sql) {
     }
   }
   // Scan each ALTER TABLE statement from the ALTER TABLE keyword to its `;`.
-  for (const head of code.matchAll(/\bALTER\s+TABLE\b/gi)) {
+  for (const head of code.matchAll(ALTER_TABLE_HEAD)) {
     const start = head.index + head[0].length;
-    const semi = code.indexOf(';', start);
+    const semi = skeleton.indexOf(';', start);
     const body = code.slice(start, semi === -1 ? code.length : semi);
     for (const { kind, pattern } of ALTER_TABLE_RULES) {
       for (const m of body.matchAll(pattern)) {
@@ -175,9 +202,21 @@ function findBreakingChanges(sql) {
   return found.sort((a, b) => a.line - b.line);
 }
 
-/** True when the up section carries an acknowledgement with a reason. */
+/**
+ * True when the up section carries an acknowledgement with a reason, as a
+ * line comment on its own line (not inside a block comment, string or
+ * dollar-quoted body).
+ */
 function hasAck(sql) {
-  return ACK_PATTERN.test(upSection(sql));
+  let acked = false;
+  blankCommentsAndStrings(upSection(sql), {
+    onLineComment: (text, ownLine) => {
+      if (ownLine && ACK_PATTERN.test(text)) {
+        acked = true;
+      }
+    },
+  });
+  return acked;
 }
 
 /**

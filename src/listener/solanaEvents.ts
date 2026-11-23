@@ -391,6 +391,7 @@ export class SolanaEventListener {
           tradeIdValue,
           transactionId,
         ],
+        { idempotent: true }, // ON CONFLICT DO NOTHING on the event key
       );
 
       console.log(`✅ Recorded ${eventName} event to database`);
@@ -498,6 +499,7 @@ export class SolanaEventListener {
           await query(
             'UPDATE trades SET leg1_escrow_onchain_id = $1, leg1_escrow_address = $2 WHERE id = $3 AND network_id = $4',
             [escrowId, escrowAddress, tradeIdValue, this.network.id],
+            { idempotent: true }, // absolute values: a replay writes the same link
           );
           console.log(
             `✅ EscrowCreated: Updated trade ${tradeIdValue} leg1_escrow_onchain_id=${escrowId} leg1_escrow_address=${escrowAddress}`,

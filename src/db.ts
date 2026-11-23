@@ -81,7 +81,7 @@ const MAX_ATTEMPTS = 3;
 // The function names cover the built-ins that change state from inside a
 // SELECT.
 const WRITE_KEYWORDS =
-  /\b(insert|update|delete|merge|upsert|into|truncate|create|drop|alter|grant|revoke|call|copy|do|lock|vacuum|refresh|notify|listen|unlisten|nextval|setval|set_config|pg_notify)\b/i;
+  /\b(insert|update|delete|merge|upsert|into|truncate|create|drop|alter|grant|revoke|call|copy|do|lock|vacuum|refresh|notify|listen|unlisten|nextval|setval|set_config|pg_notify|pg_advisory\w*|pg_try_advisory\w*|lo_\w+|pg_terminate_backend|pg_cancel_backend)\b/i;
 
 // Leading whitespace and comments, stripped only to find the first keyword.
 const LEADING_TRIVIA = /^(\s+|--[^\n]*|\/\*[\s\S]*?\*\/)*/;
@@ -350,7 +350,8 @@ export const recordTransaction = async (data: TransactionData): Promise<number |
   ];
 
   try {
-    const result = await query(sql, params);
+    // Upsert keyed on the tx hash/signature: a replay lands on the same row.
+    const result = await query(sql, params, { idempotent: true });
     if (result.length > 0) {
       console.log(`[DB] Recorded/Updated transaction ${uniqueId} with ID: ${result[0].id}`);
       return result[0].id;

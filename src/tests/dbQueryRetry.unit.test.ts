@@ -9,7 +9,8 @@ const db: typeof import('../db') = require('../db');
 const { default: pool, isReplaySafeRead, query } = db;
 
 // A fake connection whose query always fails as if the socket reset after the
-// statement went out (pg >= 8.23 tags this with code ECONNRESET). Counts how
+// statement went out, tagged with code ECONNRESET as pg 8.23+ does (8.20
+// rejects with no code, so nothing retries there). Counts how
 // many times each statement reached the "server".
 function installResettingPool() {
   const sent: string[] = [];
@@ -90,5 +91,9 @@ describe('isReplaySafeRead', () => {
     expect(isReplaySafeRead("SELECT '/*'; DELETE FROM offers")).to.equal(false);
     expect(isReplaySafeRead("SELECT nextval('offers_id_seq')")).to.equal(false);
     expect(isReplaySafeRead("SELECT set_config('x', 'y', false)")).to.equal(false);
+    expect(isReplaySafeRead('SELECT pg_advisory_lock(1)')).to.equal(false);
+    expect(isReplaySafeRead('SELECT pg_try_advisory_lock(1, 2)')).to.equal(false);
+    expect(isReplaySafeRead('SELECT lo_unlink(1)')).to.equal(false);
+    expect(isReplaySafeRead('SELECT pg_terminate_backend(1)')).to.equal(false);
   });
 });

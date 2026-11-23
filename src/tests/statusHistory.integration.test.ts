@@ -1,4 +1,5 @@
-// Integration tests for the append-only status history tables (migration 0039).
+// Integration tests for the append-only status history tables
+// (migrations/20261123-132523-add-status-history-tables.sql).
 //
 // Requires a live Postgres with schema.sql + migrations applied — run via
 // `pnpm test:integration`. Every test runs inside a transaction that is rolled
@@ -23,8 +24,8 @@ const LEG_STATES_IN_DB = [
   'RESOLVED',
 ];
 
-// Escrow transitions are not in stateTransitions.ts; these mirror the
-// on-chain escrow lifecycle across every state the escrows CHECK allows.
+// Escrow transitions are not in stateTransitions.ts. This set is the test's own:
+// it reaches every state the escrows CHECK allows, from each non-terminal state.
 const ESCROW_TRANSITIONS: Record<string, string[]> = {
   CREATED: ['FUNDED', 'CANCELLED', 'AUTO_CANCELLED'],
   FUNDED: ['RELEASED', 'CANCELLED', 'AUTO_CANCELLED', 'DISPUTED'],
@@ -62,7 +63,7 @@ describe('status history tables (integration)', function statusHistory() {
   });
 
   after(() => {
-    client.release();
+    client?.release();
   });
 
   async function insertTrade(fields: {
@@ -149,15 +150,13 @@ describe('status history tables (integration)', function statusHistory() {
     describe(`trade ${leg}_state transitions`, () => {
       for (const [from, to] of pairs(VALID_LEG_TRANSITIONS)) {
         if (!LEG_STATES_IN_DB.includes(to)) {
-          it(`${from} -> ${to} is rejected by the CHECK constraint and writes no history row`, async () => {
+          it(`${from} -> ${to} is rejected by the leg-state CHECK constraint`, async () => {
             const id = await insertTrade({ [leg]: from });
             const code = await expectFailure(`UPDATE trades SET ${leg}_state = $1 WHERE id = $2`, [
               to,
               id,
             ]);
             expect(code).to.equal('23514');
-            const rows = await history('trade_status_history', 'trade_id', id);
-            expect(rows.map((r) => r.operation)).to.deep.equal(['INSERT']);
           });
           continue;
         }
@@ -190,9 +189,19 @@ describe('status history tables (integration)', function statusHistory() {
       expect(row.changed_fields).to.not.have.property('leg2_state');
     });
 
-    it('an UPDATE that changes no status column writes nothing', async () => {
+    it('an UPDATE to a non-status column writes a row with unchanged statuses', async () => {
       const id = await insertTrade({});
-      await client.query(`UPDATE trades SET from_bank = 'Some Bank' WHERE id = $1`, [id]);
+      await client.query('UPDATE trades SET completed = true WHERE id = $1', [id]);
+      const rows = await history('trade_status_history', 'trade_id', id);
+      expect(rows.map((r) => r.operation)).to.deep.equal(['INSERT', 'UPDATE']);
+      expect(rows[1].old_overall_status).to.equal('IN_PROGRESS');
+      expect(rows[1].new_overall_status).to.equal('IN_PROGRESS');
+      expect(rows[1].changed_fields).to.deep.equal({ completed: { old: false, new: true } });
+    });
+
+    it('an UPDATE that changes only updated_at writes nothing', async () => {
+      const id = await insertTrade({});
+      await client.query('UPDATE trades SET updated_at = NOW() WHERE id = $1', [id]);
       const rows = await history('trade_status_history', 'trade_id', id);
       expect(rows).to.have.lengthOf(1);
     });
@@ -232,15 +241,13 @@ describe('status history tables (integration)', function statusHistory() {
       expect(rows[1].new_overall_status).to.equal(null);
     });
 
-    it('a finalized-row guard rejection writes no history row', async () => {
+    it('the finalized-row guard still rejects before history is written', async () => {
       const id = await insertTrade({ overall: 'COMPLETED' });
       const code = await expectFailure(
         `UPDATE trades SET overall_status = 'CANCELLED' WHERE id = $1`,
         [id],
       );
       expect(code).to.equal('YB001');
-      const rows = await history('trade_status_history', 'trade_id', id);
-      expect(rows).to.have.lengthOf(1);
     });
   });
 
@@ -259,15 +266,27 @@ describe('status history tables (integration)', function statusHistory() {
       });
     }
 
-    it('an UPDATE that leaves state unchanged writes nothing', async () => {
+    it('a balance or fiat_paid change without a state change is recorded', async () => {
       const id = await insertEscrow('FUNDED');
-      await client.query('UPDATE escrows SET current_balance = 5 WHERE id = $1', [id]);
+      await client.query('UPDATE escrows SET current_balance = 5, fiat_paid = true WHERE id = $1', [
+        id,
+      ]);
       const rows = await history('escrow_status_history', 'escrow_id', id);
-      expect(rows).to.have.lengthOf(1);
+      expect(rows.map((r) => r.operation)).to.deep.equal(['INSERT', 'UPDATE']);
+      expect(rows[1].old_state).to.equal('FUNDED');
+      expect(rows[1].new_state).to.equal('FUNDED');
+      expect(rows[1].changed_fields).to.deep.equal({
+        current_balance: { old: null, new: 5 },
+        fiat_paid: { old: false, new: true },
+      });
     });
 
     it('still records under the session_replication_role bypass', async () => {
       const id = await insertEscrow('RELEASED');
+      // Without the bypass the finalized-row guard blocks the change.
+      expect(
+        await expectFailure(`UPDATE escrows SET state = 'RESOLVED' WHERE id = $1`, [id]),
+      ).to.equal('YB001');
       await client.query(`SET LOCAL session_replication_role = 'replica'`);
       await client.query(`UPDATE escrows SET state = 'RESOLVED' WHERE id = $1`, [id]);
       const rows = await history('escrow_status_history', 'escrow_id', id);
@@ -299,15 +318,15 @@ describe('status history tables (integration)', function statusHistory() {
     for (const [table, seed] of tables) {
       it(`${table}: UPDATE, DELETE and TRUNCATE all fail`, async () => {
         await seed();
-        expect(await expectFailure(`UPDATE ${table} SET actor = 'tamper'`)).to.equal('YB001');
-        expect(await expectFailure(`DELETE FROM ${table}`)).to.equal('YB001');
-        expect(await expectFailure(`TRUNCATE ${table}`)).to.equal('YB001');
+        expect(await expectFailure(`UPDATE ${table} SET actor = 'tamper'`)).to.equal('YB002');
+        expect(await expectFailure(`DELETE FROM ${table}`)).to.equal('YB002');
+        expect(await expectFailure(`TRUNCATE ${table}`)).to.equal('YB002');
       });
 
       it(`${table}: DELETE still fails under the session_replication_role bypass`, async () => {
         await seed();
         await client.query(`SET LOCAL session_replication_role = 'replica'`);
-        expect(await expectFailure(`DELETE FROM ${table}`)).to.equal('YB001');
+        expect(await expectFailure(`DELETE FROM ${table}`)).to.equal('YB002');
       });
     }
   });

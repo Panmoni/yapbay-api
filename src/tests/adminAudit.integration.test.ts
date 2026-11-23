@@ -219,6 +219,38 @@ describe('admin audit log (integration)', function adminAudit() {
       const trade = await query('SELECT from_bank FROM trades WHERE id = $1', [tradeId]);
       expect(trade[0].from_bank).to.equal('Bank A');
     });
+
+    // An undefined image (rows[0] of a query that matched nothing) or a
+    // missing id must not be logged as a create, a delete or target 'undefined'.
+    const badAudits: [string, Record<string, unknown>][] = [
+      ['an undefined before image', { before: undefined }],
+      ['an undefined after image', { after: undefined }],
+      ['an undefined target id', { targetId: undefined }],
+      ['a NaN target id', { targetId: Number.NaN }],
+      ['an empty target id', { targetId: '' }],
+    ];
+    for (const [name, override] of badAudits) {
+      it(`refuses ${name} and rolls the write back`, async () => {
+        const tradeId = await insertTrade('Bank A');
+        const a = actor();
+        const write = async (client: PoolClient) => {
+          const out = await updateFromBank(tradeId, 'Bank F')(client);
+          return { ...out, audit: { ...out.audit, ...override } as typeof out.audit };
+        };
+
+        let caught: unknown;
+        try {
+          await runAdminWrite(a, write);
+        } catch (err) {
+          caught = err;
+        }
+        expect((caught as Error)?.message).to.match(/^admin audit: /);
+
+        expect(await auditRows(a.requestId as string)).to.have.length(0);
+        const trade = await query('SELECT from_bank FROM trades WHERE id = $1', [tradeId]);
+        expect(trade[0].from_bank).to.equal('Bank A');
+      });
+    }
   });
 
   describe('adminActor', () => {

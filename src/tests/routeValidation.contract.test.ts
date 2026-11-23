@@ -75,6 +75,7 @@ describe('Route validation contract', () => {
   // src/routes/admin/ (mounted behind requireAdmin) and src/routes/auth/admin.ts.
   describe('admin audit', () => {
     const ADMIN_FILE = /^(GET|POST|PUT|PATCH|DELETE) \S+ \(src\/routes\/(admin\/|auth\/admin\.ts)/;
+    // GET routes are taken as read-only and are not checked.
     // Admin writes that change no database row.
     const EXEMPT = new Set([
       'POST /login (src/routes/auth/admin.ts)', // checks credentials, signs a JWT
@@ -97,8 +98,14 @@ describe('Route validation contract', () => {
       ).to.equal(true);
     });
 
+    // All of src/ except the tests and the middleware that defines requireAdmin.
+    const SRC_DIR = join(__dirname, '..');
+    const appFiles = walkTs(SRC_DIR).filter(
+      (f) => !(f.startsWith(join(SRC_DIR, 'tests')) || f.startsWith(join(SRC_DIR, 'middleware'))),
+    );
+
     it('mounts requireAdmin only on /admin, so every admin route is scanned', () => {
-      const uses = walkTs(ROUTES_DIR).flatMap((f) =>
+      const uses = appFiles.flatMap((f) =>
         readFileSync(f, 'utf8')
           .split('\n')
           .filter((line) => /\brequireAdmin\b/.test(line) && !/^\s*import\b/.test(line))
@@ -107,6 +114,18 @@ describe('Route validation contract', () => {
       expect(uses).to.deep.equal([
         "src/routes/index.ts: router.use('/admin', requireAdmin, adminRouter);",
       ]);
+    });
+
+    it('writes admin_audit_log only from runAdminWrite', () => {
+      const writers = appFiles
+        .filter((f) => /INSERT\s+INTO\s+admin_audit_log/i.test(readFileSync(f, 'utf8')))
+        .map((f) => relative(process.cwd(), f));
+      expect(writers).to.deep.equal(['src/services/adminAudit.ts']);
+    });
+
+    it('requires an Idempotency-Key on admin writes', () => {
+      const index = readFileSync(join(ROUTES_DIR, 'admin', 'index.ts'), 'utf8');
+      expect(index).to.match(/router\.use\(idempotency\(\{ required: true \}\)\)/);
     });
 
     it('every exemption names a route that still exists', () => {

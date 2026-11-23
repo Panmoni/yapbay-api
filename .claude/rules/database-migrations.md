@@ -27,8 +27,9 @@ in `docs/migrations/MIGRATION_POLICY.md`. This rule adds what an agent must do.
 ## Money and audit tables
 
 `trades`, `escrows`, `transactions`, `contract_events`, `contract_auto_cancellations`,
-`trade_cancellations`, `disputes`, `dispute_evidence`, `dispute_resolutions` and
-`idempotency_records` hold the money trail.
+`trade_cancellations`, `disputes`, `dispute_evidence`, `dispute_resolutions`,
+`idempotency_records`, `trade_status_history`, `escrow_status_history`,
+`offer_status_history` and `admin_audit_log` hold the money trail.
 
 - **Never drop, truncate or bulk-delete** their rows, and never add a TTL or pruning job.
 - **Never weaken the immutability triggers** on finalized rows (migrations 0037–0038) without

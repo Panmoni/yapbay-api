@@ -22,6 +22,10 @@ export interface AdminAuditChange {
  * The actor for an admin route: the admin JWT subject and the request id.
  * Fails closed with 403 when the request carries no admin subject, so an
  * admin write can never be recorded without knowing who made it.
+ *
+ * Today the subject is the one shared ADMIN_USERNAME (src/routes/auth/admin.ts),
+ * so the log names that credential, not a person: it tells admins apart only
+ * once each has their own login.
  */
 export function adminActor(req: AuthenticatedRequest): AdminActor {
   const sub = req.user?.sub;
@@ -31,8 +35,25 @@ export function adminActor(req: AuthenticatedRequest): AdminActor {
   return { actorId: sub, requestId: req.requestId ?? null };
 }
 
-function toJson(image: unknown): string | null {
-  return image === null || image === undefined ? null : JSON.stringify(image);
+// null means "no row" (a create has no before, a delete no after). undefined
+// is refused: it is what rows[0] gives when a SELECT or RETURNING matched
+// nothing, and logging it as "no row" would record an update as a create.
+function toJson(image: unknown, field: 'before' | 'after'): string | null {
+  if (image === null) {
+    return null;
+  }
+  const json = image === undefined ? undefined : JSON.stringify(image);
+  if (json === undefined) {
+    throw new Error(`admin audit: ${field} must be a row or null`);
+  }
+  return json;
+}
+
+function targetKey(id: string | number): string {
+  if ((typeof id === 'string' && id !== '') || Number.isSafeInteger(id)) {
+    return String(id);
+  }
+  throw new Error(`admin audit: invalid targetId ${String(id)}`);
 }
 
 /**
@@ -42,7 +63,8 @@ function toJson(image: unknown): string | null {
  * result plus what it changed. The entry is inserted after `write` returns,
  * in the same transaction: if `write` throws or the insert fails, both roll
  * back, so a committed admin write always has exactly one entry and a failed
- * one has none.
+ * one has none. A rejected attempt (say a finalized-row guard raising YB001)
+ * therefore leaves no entry either; only the error log records it.
  *
  * The transaction also sets yapbay.actor and yapbay.source = 'admin', so the
  * status history rows the write produces name the admin too.
@@ -53,11 +75,15 @@ function toJson(image: unknown): string | null {
  *   without the actor settings
  * - read the before image with SELECT … FOR UPDATE, so it is the row the
  *   write actually replaced
- * - keep secrets (password hashes, tokens, keys) out of `before`/`after`:
- *   the log is append-only, so an image can never be redacted
+ * - keep secrets (password hashes, tokens, keys) out of `before`/`after`,
+ *   and never image a whole accounts row (email, phone, telegram): image the
+ *   changed columns and the key. The log is append-only, so an image can
+ *   never be redacted. Trade, escrow and offer rows may go in whole; their
+ *   status history already holds the same columns.
  *
  * Every admin write route must go through this; the route validation
- * contract test fails on an admin write route that does not.
+ * contract test fails on an admin write route that does not, and on any
+ * other INSERT INTO admin_audit_log.
  */
 export async function runAdminWrite<T>(
   actor: AdminActor,
@@ -77,9 +103,9 @@ export async function runAdminWrite<T>(
         actor.actorId,
         audit.action,
         audit.targetType,
-        String(audit.targetId),
-        toJson(audit.before),
-        toJson(audit.after),
+        targetKey(audit.targetId),
+        toJson(audit.before, 'before'),
+        toJson(audit.after, 'after'),
         actor.requestId,
       ],
     );

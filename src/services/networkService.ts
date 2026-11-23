@@ -16,6 +16,17 @@ export class NetworkService {
   private static lastCacheUpdate = 0;
 
   /**
+   * Keyed RPC URLs hold a provider token, so they come from configuration,
+   * never from the networks table. The table row keeps a keyless fallback.
+   */
+  static resolveRpcUrl(name: string, dbRpcUrl: string): string {
+    if (name === NetworkType.SOLANA_DEVNET && process.env.SOLANA_RPC_URL_DEVNET) {
+      return process.env.SOLANA_RPC_URL_DEVNET;
+    }
+    return dbRpcUrl;
+  }
+
+  /**
    * Convert database row to NetworkConfig
    */
   private static rowToConfig(row: NetworkRow): NetworkConfig {
@@ -23,7 +34,7 @@ export class NetworkService {
       id: row.id,
       name: row.name as NetworkType,
       chainId: row.chain_id,
-      rpcUrl: row.rpc_url,
+      rpcUrl: NetworkService.resolveRpcUrl(row.name, row.rpc_url),
       wsUrl: row.ws_url || undefined,
       contractAddress: row.contract_address || undefined,
       programId: row.program_id || undefined,

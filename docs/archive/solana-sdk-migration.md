@@ -34,7 +34,7 @@ SOLANA_PROGRAM_ID_DEVNET=4PonUp1nPEzDPnRMPjTqufLT3f37QuBJGk1CVnsTXx7x
 SOLANA_PROGRAM_ID_MAINNET=
 SOLANA_USDC_MINT_DEVNET=4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU
 SOLANA_USDC_MINT_MAINNET=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v
-SOLANA_RPC_URL_DEVNET=https://distinguished-chaotic-bird.solana-devnet.quiknode.pro/483d675967ac17c1970a9b07fdba88abe17d421e/
+SOLANA_RPC_URL_DEVNET=https://api.devnet.solana.com
 
 # Celo Configuration (prefixed with CELO_)
 CELO_CONTRACT_ADDRESS_TESTNET=0xE68cf67df40B3d93Be6a10D0A18d0846381Cbc0E
@@ -62,7 +62,7 @@ ALTER TABLE networks ADD COLUMN arbitrator_address VARCHAR(44); -- Network-speci
 
 -- Insert Solana network configurations
 INSERT INTO networks (name, chain_id, rpc_url, ws_url, contract_address, is_testnet, is_active, network_family, program_id, usdc_mint, arbitrator_address) VALUES
-('solana-devnet', 0, 'https://distinguished-chaotic-bird.solana-devnet.quiknode.pro/483d675967ac17c1970a9b07fdba88abe17d421e/', NULL, NULL, true, true, 'solana', '4PonUp1nPEzDPnRMPjTqufLT3f37QuBJGk1CVnsTXx7x', '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU', 'GGrXhNVxUZXaA2uMopsa5q23aPmoNvQF14uxqo8qENUr'),
+('solana-devnet', 0, 'https://api.devnet.solana.com', NULL, NULL, true, true, 'solana', '4PonUp1nPEzDPnRMPjTqufLT3f37QuBJGk1CVnsTXx7x', '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU', 'GGrXhNVxUZXaA2uMopsa5q23aPmoNvQF14uxqo8qENUr'),
 ('solana-mainnet', 0, 'https://api.mainnet-beta.solana.com', NULL, NULL, false, false, 'solana', '', 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', 'GGrXhNVxUZXaA2uMopsa5q23aPmoNvQF14uxqo8qENUr');
 
 -- Disable existing Celo networks temporarily

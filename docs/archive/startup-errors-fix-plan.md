@@ -317,7 +317,7 @@ POSTGRES_URL=postgres://yapbay:PASSWORD@localhost:5432/yapbay
 # Solana Configuration (Devnet Only)
 SOLANA_PROGRAM_ID_DEVNET=4PonUp1nPEzDPnRMPjTqufLT3f37QuBJGk1CVnsTXx7x
 SOLANA_ARBITRATOR_KEYPAIR=your_base58_encoded_keypair_here
-SOLANA_RPC_URL_DEVNET=https://distinguished-chaotic-bird.solana-devnet.quiknode.pro/483d675967ac17c1970a9b07fdba88abe17d421e/
+SOLANA_RPC_URL_DEVNET=https://api.devnet.solana.com
 
 # Celo Configuration (Disabled but Preserved)
 CELO_CONTRACT_ADDRESS_TESTNET=0xE68cf67df40B3d93Be6a10D0A18d0846381Cbc0E

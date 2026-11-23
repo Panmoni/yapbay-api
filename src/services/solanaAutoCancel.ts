@@ -764,7 +764,7 @@ async function processBatch(
 
   if (summary.missing - missingBefore === resolved.length) {
     console.error(
-      `[EscrowMonitor] Every escrow account in a batch of ${resolved.length} is missing on network ${cfg.networkId}; check networks.rpc_url and program_id ${cfg.programId.toBase58()}`,
+      `[EscrowMonitor] Every escrow account in a batch of ${resolved.length} is missing on network ${cfg.networkId}; check the RPC URL (SOLANA_RPC_URL_DEVNET, else networks.rpc_url) and program_id ${cfg.programId.toBase58()}`,
     );
   }
 }

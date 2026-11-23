@@ -65,9 +65,10 @@ function extractRoutes(file: string): SourceRoute[] {
   let match = re.exec(content);
   while (match !== null) {
     const [, method, path] = match;
-    if (method && path) {
-      found.push({ method: method.toLowerCase(), path, file });
+    if (!(method && path)) {
+      throw new Error(`route regex matched without capture groups in ${file}: ${match[0]}`);
     }
+    found.push({ method: method.toLowerCase(), path, file });
     match = re.exec(content);
   }
   return found;

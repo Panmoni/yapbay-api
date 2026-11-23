@@ -10,6 +10,14 @@
 
 set -euo pipefail
 
+case "${1:-}" in
+  "" | --update) ;;
+  *)
+    echo "usage: $0 [--update]" >&2
+    exit 2
+    ;;
+esac
+
 cd "$(dirname "$0")/.."
 
 BASELINE=scripts/tsc-scripts-baseline.txt
@@ -40,9 +48,10 @@ if [ "$rc" -gt 2 ]; then
 fi
 
 # Keep only error lines from scripts/, strip "(line,col)", sort for comm.
-grep -E '^scripts/.*: error TS[0-9]+' "$raw" |
+# Only grep's "no match" is tolerated; a sed or sort failure still aborts the run.
+{ grep -E '^scripts/.*: error TS[0-9]+' "$raw" || true; } |
   sed -E 's/\([0-9]+,[0-9]+\): error /: error /' |
-  LC_ALL=C sort >"$current" || true
+  LC_ALL=C sort >"$current"
 
 # Scripts import from src/, which must already pass tsconfig.json with the same flags.
 # An error outside scripts/ (or a file-less config error) is never baselined.
@@ -71,9 +80,13 @@ if [ -n "$new" ]; then
   exit 1
 fi
 
+# A stale row must fail too: keys carry no line number, so a fixed error's slot could
+# otherwise be refilled by a new error with the same file, code and message.
 if [ -n "$fixed" ]; then
-  echo "check-scripts-types: $(echo "$fixed" | wc -l) baseline error(s) no longer occur." \
-    "Shrink the baseline: bash scripts/check-scripts-types.sh --update"
+  echo "check-scripts-types: baseline is stale; these errors no longer occur:" >&2
+  echo "$fixed" >&2
+  echo "Shrink it: bash scripts/check-scripts-types.sh --update" >&2
+  exit 1
 fi
 
 echo "check-scripts-types: OK ($(wc -l <"$current") known errors, none new)"

@@ -211,9 +211,12 @@ export class EscrowMonitoringService {
     // allSettled preserves order and length, so result i belongs to escrowIds[i].
     escrowIds.forEach((escrowId, index) => {
       const result = eligibilityResults[index];
-      if (result?.status === 'fulfilled' && result.value) {
+      if (!result) {
+        // Unreachable today; logged so a length mismatch never drops an escrow silently.
+        console.error(`[EscrowMonitor] No eligibility result for escrow ${escrowId}; skipping`);
+      } else if (result.status === 'fulfilled' && result.value) {
         eligibleEscrows.push(escrowId);
-      } else if (result?.status === 'rejected') {
+      } else if (result.status === 'rejected') {
         console.error(
           `[EscrowMonitor] Failed to check eligibility for escrow ${escrowId}:`,
           result.reason,

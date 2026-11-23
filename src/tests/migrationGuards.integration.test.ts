@@ -5,9 +5,11 @@
 // The reference is the canonical schema CI builds: schema.sql plus the
 // migrations after it. Each describe is labelled with the migration that
 // introduced its guard. Where replaying the raw migrations in numeric order
-// gives a different result, schema.sql wins: 0014 re-creates the deadline
-// trigger without 0006's release exception, and 0008/0012/0020 re-add global
-// uniques that 0005/0007 made network-scoped.
+// gives a different result, schema.sql follows production (checked read-only
+// in PAN-530): the deadline trigger keeps 0006's release exception although
+// 0014 re-creates it without one, and contract_events and escrows enforce
+// 0012/0020's global uniques beside 0005/0007's network-scoped ones.
+// transactions has only the network-scoped uniques.
 //
 // Requires a live Postgres with schema.sql + migrations applied — run via
 // `pnpm test:integration`. Every test runs in a rolled-back transaction
@@ -92,13 +94,14 @@ describe('migration triggers and constraints (integration)', function migrationG
       await expectRejected(db(), insert, [devnet], { code: SQLSTATE.uniqueViolation });
     });
 
-    it('contract_events: one (transaction_hash, log_index) per network', async () => {
+    it('contract_events: one (transaction_hash, log_index) on any network (0012 global unique)', async () => {
       const insert = `INSERT INTO contract_events
         (network_id, event_name, block_number, transaction_hash, log_index, args)
-        VALUES ($1, 'EscrowCreated', 1, 'evt-hash', 0, '{}'::jsonb)`;
-      await expectAccepted(db(), insert, [devnet]);
-      await expectAccepted(db(), insert, [mainnet]);
-      await expectRejected(db(), insert, [devnet], { code: SQLSTATE.uniqueViolation });
+        VALUES ($1, 'EscrowCreated', 1, 'evt-hash', $2, '{}'::jsonb)`;
+      await expectAccepted(db(), insert, [devnet, 0]);
+      await expectAccepted(db(), insert, [devnet, 1]);
+      await expectRejected(db(), insert, [devnet, 0], { code: SQLSTATE.uniqueViolation });
+      await expectRejected(db(), insert, [mainnet, 0], { code: SQLSTATE.uniqueViolation });
     });
   });
 
@@ -187,18 +190,21 @@ describe('migration triggers and constraints (integration)', function migrationG
     });
   });
 
-  describe('0020 one on-chain escrow id per trade and network (schema.sql form)', () => {
+  describe('0007/0020 one on-chain escrow id per trade', () => {
+    const insert = `INSERT INTO escrows (trade_id, network_id, escrow_address, seller_address,
+         buyer_address, arbitrator_address, amount, state, sequential, onchain_escrow_id)
+       VALUES ($1, $2, 'e', 's', 'b', 'a', '1.000000', 'CREATED', false, '42')`;
+
     it('rejects a second escrow with the same trade, on-chain id and network', async () => {
       const tradeId = await insertTrade(db(), { networkId: devnet });
       await insertEscrow(db(), { tradeId, networkId: devnet, onchainEscrowId: '42' });
-      await expectRejected(
-        db(),
-        `INSERT INTO escrows (trade_id, network_id, escrow_address, seller_address, buyer_address,
-           arbitrator_address, amount, state, sequential, onchain_escrow_id)
-         VALUES ($1, $2, 'e', 's', 'b', 'a', '1.000000', 'CREATED', false, '42')`,
-        [tradeId, devnet],
-        { code: SQLSTATE.uniqueViolation },
-      );
+      await expectRejected(db(), insert, [tradeId, devnet], { code: SQLSTATE.uniqueViolation });
+    });
+
+    it('rejects the same trade and on-chain id on another network (0020 global unique)', async () => {
+      const tradeId = await insertTrade(db(), { networkId: devnet });
+      await insertEscrow(db(), { tradeId, networkId: devnet, onchainEscrowId: '42' });
+      await expectRejected(db(), insert, [tradeId, mainnet], { code: SQLSTATE.uniqueViolation });
     });
 
     it('allows several escrows without an on-chain id yet', async () => {

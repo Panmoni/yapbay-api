@@ -1,15 +1,16 @@
 # gitleaks findings that are not secrets. One fingerprint per line
-# (commit:file:rule:line), with the reason above each group.
+# (commit:file:rule:line), with the reason above each group. A fingerprint
+# names a commit, so a rebase of these commits needs fresh entries.
 
 # PAN-152: fake local test DSNs (user "u", password "p", host 127.0.0.1) in
-# the drift helper tests; a076814's follow-up commit switched them to the allowlisted
+# the drift helper tests; the next commit switched them to the allowlisted
 # yapbay:yapbay placeholder.
-a076814dfc6819bdea141587f841367c3b61d6a5:src/tests/schemaChecks.unit.test.ts:yapbay-postgres-dsn:168
-a076814dfc6819bdea141587f841367c3b61d6a5:src/tests/schemaChecks.unit.test.ts:yapbay-postgres-dsn:169
-a076814dfc6819bdea141587f841367c3b61d6a5:src/tests/schemaChecks.unit.test.ts:yapbay-postgres-dsn:170
-a076814dfc6819bdea141587f841367c3b61d6a5:src/tests/schemaChecks.unit.test.ts:yapbay-postgres-dsn:177
-a076814dfc6819bdea141587f841367c3b61d6a5:src/tests/schemaChecks.unit.test.ts:yapbay-postgres-dsn:184
-a076814dfc6819bdea141587f841367c3b61d6a5:src/tests/schemaChecks.unit.test.ts:yapbay-postgres-dsn:185
+68fee6879dc261e42e1ddbfb816680dceff2bcf6:src/tests/schemaChecks.unit.test.ts:yapbay-postgres-dsn:168
+68fee6879dc261e42e1ddbfb816680dceff2bcf6:src/tests/schemaChecks.unit.test.ts:yapbay-postgres-dsn:169
+68fee6879dc261e42e1ddbfb816680dceff2bcf6:src/tests/schemaChecks.unit.test.ts:yapbay-postgres-dsn:170
+68fee6879dc261e42e1ddbfb816680dceff2bcf6:src/tests/schemaChecks.unit.test.ts:yapbay-postgres-dsn:177
+68fee6879dc261e42e1ddbfb816680dceff2bcf6:src/tests/schemaChecks.unit.test.ts:yapbay-postgres-dsn:184
+68fee6879dc261e42e1ddbfb816680dceff2bcf6:src/tests/schemaChecks.unit.test.ts:yapbay-postgres-dsn:185
 
-# PAN-152: 79d74b5 quoted that fake test DSN in a comment of this file.
-79d74b540be5c5e513a8bb8694d737c46a1e9c60:.gitleaksignore:yapbay-postgres-dsn:4
+# PAN-152: an earlier version of this file quoted that fake DSN in a comment.
+30b48f6e2451fc7a4e2ead12812d9b0697097ab2:.gitleaksignore:yapbay-postgres-dsn:4

@@ -73,8 +73,42 @@ export async function withTransaction<T>(callback: (client: PoolClient) => Promi
 // up the full DB pool.
 export { decimalMath } from './utils/decimalMath';
 
-export async function query(text: string, params?: unknown[]) {
-  let retries = 3; // Number of retries for transient errors
+// Any of these words anywhere in the statement makes it a possible write. False
+// positives (a column or literal containing one) only cost a retry, so the
+// check errs towards "write".
+const WRITE_KEYWORDS =
+  /\b(insert|update|delete|merge|upsert|into|truncate|create|drop|alter|grant|revoke|call|copy|do|lock|vacuum|refresh|notify)\b/i;
+
+/**
+ * True when re-sending `text` after a connection reset cannot change data:
+ * a plain SELECT, or a WITH … SELECT with no data-modifying clause. A reset
+ * after Postgres commits but before the reply arrives would otherwise replay
+ * a write.
+ */
+export function isReplaySafeRead(text: string): boolean {
+  const stripped = text
+    .replace(/--[^\n]*/g, ' ')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .trim();
+  if (!/^(select|with)\b/i.test(stripped)) {
+    return false;
+  }
+  return !WRITE_KEYWORDS.test(stripped);
+}
+
+export interface QueryOptions {
+  /**
+   * The caller vouches that running this write twice leaves the same state as
+   * running it once (e.g. an UPDATE to an absolute value). Only then may a
+   * write be re-sent after a connection reset.
+   */
+  idempotent?: boolean;
+}
+
+export async function query(text: string, params?: unknown[], options: QueryOptions = {}) {
+  // Writes get one attempt: after a reset we cannot know whether Postgres
+  // committed, and a replay can duplicate a row or hit 23505 on its own insert.
+  let retries = options.idempotent || isReplaySafeRead(text) ? 3 : 1;
   let lastError: Error | unknown = null;
 
   while (retries > 0) {
@@ -107,8 +141,8 @@ export async function query(text: string, params?: unknown[]) {
     }
   }
 
-  // If we get here, we've exhausted all retries
-  console.error('[DB] All query retries failed:', lastError);
+  // If we get here, we've exhausted all attempts
+  console.error('[DB] Query failed on a transient error, not retrying further:', lastError);
   throw lastError;
 }
 
@@ -126,6 +160,7 @@ export async function syncEscrowBalance(
   await query(
     'UPDATE escrows SET current_balance = $1, updated_at = CURRENT_TIMESTAMP WHERE onchain_escrow_id = $2',
     [balanceInDecimal, onchainEscrowId],
+    { idempotent: true }, // absolute value: a replay writes the same balance
   );
 
   if (reason) {

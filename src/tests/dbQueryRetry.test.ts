@@ -1,0 +1,75 @@
+import { expect } from 'chai';
+import pool, { isReplaySafeRead, query } from '../db';
+
+// A fake connection whose query always fails as if the socket reset after the
+// statement went out (pg >= 8.23 tags this with code ECONNRESET). Counts how
+// many times each statement reached the "server".
+function installResettingPool() {
+  const sent: string[] = [];
+  const original = pool.connect.bind(pool);
+  (pool as unknown as { connect: () => Promise<unknown> }).connect = async () => ({
+    query: async (text: string) => {
+      sent.push(text);
+      throw Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
+    },
+    release: () => {},
+  });
+  return {
+    sent,
+    restore: () => {
+      (pool as unknown as { connect: typeof original }).connect = original;
+    },
+  };
+}
+
+describe('query() retry after a connection reset', () => {
+  let fake: ReturnType<typeof installResettingPool>;
+
+  beforeEach(() => {
+    fake = installResettingPool();
+  });
+  afterEach(() => {
+    fake.restore();
+  });
+
+  it('sends a write exactly once', async () => {
+    const insert = 'INSERT INTO offers (creator_account_id) VALUES ($1) RETURNING *';
+    const err = await query(insert, [1]).catch((e: unknown) => e);
+    expect((err as { code?: string }).code).to.equal('ECONNRESET');
+    expect(fake.sent).to.deep.equal([insert]);
+  });
+
+  it('re-sends a read up to 3 times', async () => {
+    const select = 'SELECT * FROM offers WHERE id = $1';
+    const err = await query(select, [1]).catch((e: unknown) => e);
+    expect((err as { code?: string }).code).to.equal('ECONNRESET');
+    expect(fake.sent).to.have.length(3);
+  });
+
+  it('re-sends a write the caller marks idempotent', async () => {
+    const update = 'UPDATE escrows SET current_balance = $1 WHERE onchain_escrow_id = $2';
+    await query(update, ['1', '2'], { idempotent: true }).catch(() => undefined);
+    expect(fake.sent).to.have.length(3);
+  });
+});
+
+describe('isReplaySafeRead', () => {
+  it('accepts plain reads', () => {
+    expect(isReplaySafeRead('SELECT 1')).to.equal(true);
+    expect(isReplaySafeRead('  -- note\n  select id from offers')).to.equal(true);
+    expect(isReplaySafeRead('WITH t AS (SELECT 1) SELECT * FROM t')).to.equal(true);
+    expect(isReplaySafeRead('SELECT updated_at FROM escrows')).to.equal(true);
+  });
+
+  it('rejects writes, including ones hidden in a CTE or SELECT INTO', () => {
+    expect(isReplaySafeRead('INSERT INTO offers VALUES (1)')).to.equal(false);
+    expect(isReplaySafeRead('UPDATE escrows SET state = $1')).to.equal(false);
+    expect(isReplaySafeRead('DELETE FROM offers')).to.equal(false);
+    expect(
+      isReplaySafeRead('WITH x AS (INSERT INTO t VALUES (1) RETURNING *) SELECT * FROM x'),
+    ).to.equal(false);
+    expect(isReplaySafeRead('SELECT * INTO backup FROM offers')).to.equal(false);
+    expect(isReplaySafeRead('SELECT * FROM escrows WHERE id = 1 FOR UPDATE')).to.equal(false);
+    expect(isReplaySafeRead('/* SELECT */ INSERT INTO t VALUES (1)')).to.equal(false);
+  });
+});

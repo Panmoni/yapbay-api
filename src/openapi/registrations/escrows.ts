@@ -34,7 +34,7 @@ const EscrowRecordRequest = openApiRegistry.register(
   'EscrowRecordRequest',
   z.union([EvmEscrowRecordRequest, SolanaEscrowRecordRequest]).openapi({
     description:
-      'EVM body on an EVM network, Solana body on a Solana network, chosen by `x-network-name`.',
+      'EVM body on an EVM network, Solana body on a Solana network. The network is the one `x-network-name` selects, or the default network when the header is absent.',
   }),
 );
 const EscrowRecordResponse = openApiRegistry.register(

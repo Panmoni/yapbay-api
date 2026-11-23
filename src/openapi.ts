@@ -85,8 +85,17 @@ openApiRegistry.registerPath({
   path: '/health',
   summary: 'Full health report',
   description:
-    'Database connectivity and table counts, active networks and their RPC status, event listener state, and API version. Expensive: use /health/live or /health/ready for probes.',
+    'Database connectivity and table counts, active networks and their RPC status, event listener state, and API version. Expensive: use /health/live or /health/ready for probes. A bearer JWT is optional; when present, `userWallet` carries its wallet.',
   tags: ['Health'],
+  security: [{}, { bearerAuth: [] }],
+  request: {
+    headers: z.object({
+      'x-network-name': z
+        .string()
+        .optional()
+        .openapi({ description: 'Target network. The default network applies when absent.' }),
+    }),
+  },
   responses: {
     200: {
       description: 'Health report',

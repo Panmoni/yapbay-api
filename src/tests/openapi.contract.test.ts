@@ -170,6 +170,64 @@ describe('OpenAPI contract', () => {
     }
   });
 
+  it('scans the handlers in src/routes/health/index.ts', () => {
+    const health = sourceRoutes
+      .filter((r) => r.file.endsWith(join('routes', 'health', 'index.ts')))
+      .map((r) => `${r.method} ${effectivePath(r.file, r.path)}`)
+      .sort();
+    expect(health).to.deep.equal(['get /health', 'get /health/live', 'get /health/ready']);
+  });
+
+  it('documents each health route with its runtime response schema', () => {
+    const paths = doc.paths as Record<
+      string,
+      { get: { responses: Record<string, { content: Record<string, { schema: unknown }> }> } }
+    >;
+    const schemaRef = (path: string, status: string) =>
+      paths[path]?.get.responses[status]?.content['application/json']?.schema;
+    expect(schemaRef('/health', '200')).to.deep.equal({
+      $ref: '#/components/schemas/HealthResponse',
+    });
+    expect(schemaRef('/health/ready', '200')).to.deep.equal({
+      $ref: '#/components/schemas/HealthReadyResponse',
+    });
+    const schemas = doc.components?.schemas as Record<string, { required?: string[] }>;
+    expect(schemas.HealthResponse?.required).to.include.members(['database', 'networks']);
+    expect(schemas.HealthReadyResponse?.required).to.include.members(['checks', 'status']);
+  });
+
+  it('documents both escrow record bodies the server validates', () => {
+    const schemas = doc.components?.schemas as Record<
+      string,
+      { anyOf?: unknown[]; required?: string[] }
+    >;
+    expect(schemas.EscrowRecordRequest?.anyOf).to.deep.equal([
+      { $ref: '#/components/schemas/EvmEscrowRecordRequest' },
+      { $ref: '#/components/schemas/SolanaEscrowRecordRequest' },
+    ]);
+    expect(schemas.EvmEscrowRecordRequest?.required).to.include.members([
+      'trade_id',
+      'escrow_id',
+      'transaction_hash',
+    ]);
+    expect(schemas.SolanaEscrowRecordRequest?.required).to.include.members([
+      'trade_id',
+      'escrow_id',
+      'signature',
+      'program_id',
+      'escrow_pda',
+      'escrow_token_account',
+      'trade_onchain_id',
+    ]);
+    const body = (
+      doc.paths as Record<
+        string,
+        { post: { requestBody: { content: Record<string, { schema: unknown }> } } }
+      >
+    )['/escrows/record']?.post.requestBody.content['application/json']?.schema;
+    expect(body).to.deep.equal({ $ref: '#/components/schemas/EscrowRecordRequest' });
+  });
+
   it('the ErrorResponse schema enumerates every ErrorCode', () => {
     const schemas = doc.components?.schemas as Record<string, Record<string, unknown>>;
     expect(schemas.ErrorCode?.enum).to.deep.equal([...ERROR_CODES]);

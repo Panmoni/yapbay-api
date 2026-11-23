@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
- * CI gate: fails when a timestamped migration drops a column or table,
- * renames something, or changes a column type without an acknowledgement
- * comment (`-- breaking-change-ack: <reason>`). Rules live in
- * scripts/lib/breakingMigrations.js.
+ * CI gate: fails when a timestamped migration drops, renames or retypes
+ * something an older container may still use, or sets a column NOT NULL,
+ * without an acknowledgement comment (`-- breaking-change-ack: <reason>`).
+ * Rules live in scripts/lib/breakingMigrations.js.
  *
  * Usage: node scripts/check-breaking-migrations.js [migrations-dir]
  */

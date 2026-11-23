@@ -28,6 +28,8 @@ describe('breaking-change check', () => {
       ['20260101-000002-drop-table.sql', 'DROP TABLE'],
       ['20260101-000003-rename-column.sql', 'RENAME'],
       ['20260101-000004-narrow-type.sql', 'column type change'],
+      ['20260101-000007-drop-short-form.sql', 'DROP COLUMN'],
+      ['20260101-000008-type-short-form.sql', 'column type change'],
     ];
     for (const [fixture, kind] of failing) {
       it(`fails on ${fixture}`, () => {
@@ -96,6 +98,59 @@ describe('breaking-change check', () => {
       const sql = 'DO $$ BEGIN EXECUTE 1; DROP TABLE t; END $$;';
       expect(breaking.findBreakingChanges(sql)).to.have.length(1);
     });
+
+    const kinds = (sql: string) =>
+      breaking.findBreakingChanges(sql).map((b: { kind: string }) => b.kind);
+
+    it('catches DROP and ALTER ... TYPE without the optional COLUMN keyword', () => {
+      expect(kinds('ALTER TABLE a DROP legacy_flag;')).to.deep.equal(['DROP COLUMN']);
+      expect(kinds('ALTER TABLE a DROP IF EXISTS legacy_flag;')).to.deep.equal(['DROP COLUMN']);
+      expect(kinds('ALTER TABLE a ALTER amount TYPE int;')).to.deep.equal([
+        'column type change (possible narrowing)',
+      ]);
+    });
+
+    it('catches every action of a multi-action ALTER TABLE', () => {
+      expect(kinds('ALTER TABLE a DROP COLUMN b,\n  DROP c;')).to.deep.equal([
+        'DROP COLUMN',
+        'DROP COLUMN',
+      ]);
+    });
+
+    it('leaves non-column drops inside ALTER TABLE alone', () => {
+      const sql = [
+        'ALTER TABLE a DROP CONSTRAINT IF EXISTS a_check;',
+        'ALTER TABLE a ALTER COLUMN b DROP DEFAULT;',
+        'ALTER TABLE a ALTER COLUMN b DROP NOT NULL;',
+        'ALTER TABLE a ALTER COLUMN b DROP IDENTITY IF EXISTS;',
+        "ALTER TYPE network_type ADD VALUE IF NOT EXISTS 'x';",
+      ].join('\n');
+      expect(kinds(sql)).to.deep.equal([]);
+    });
+
+    it('catches dropped views, functions, types and schemas, and SET NOT NULL', () => {
+      expect(kinds('DROP VIEW v;')).to.have.length(1);
+      expect(kinds('DROP MATERIALIZED VIEW v;')).to.have.length(1);
+      expect(kinds('DROP FUNCTION f();')).to.have.length(1);
+      expect(kinds('DROP TYPE t;')).to.have.length(1);
+      expect(kinds('ALTER TABLE a ALTER COLUMN memo SET NOT NULL;')).to.deep.equal([
+        'SET NOT NULL',
+      ]);
+    });
+
+    it("keeps scanning after an E'' string with a backslash-escaped quote", () => {
+      expect(kinds("SELECT E'it\\'s';\nALTER TABLE a DROP COLUMN c;")).to.deep.equal([
+        'DROP COLUMN',
+      ]);
+    });
+
+    it('keeps scanning after an apostrophe inside a dollar-quoted body', () => {
+      const sql = "COMMENT ON TABLE a IS $$Don't$$;\nALTER TABLE a DROP COLUMN c;";
+      expect(kinds(sql)).to.deep.equal(['DROP COLUMN']);
+      expect(kinds("COMMENT ON TABLE a IS $tag$it's$tag$;\nDROP TABLE b;")).to.deep.equal([
+        'DROP TABLE',
+      ]);
+    });
   });
 
   describe('hasAck', () => {
@@ -103,6 +158,12 @@ describe('breaking-change check', () => {
       expect(breaking.hasAck('-- breaking-change-ack: old code never reads it\n')).to.equal(true);
       expect(breaking.hasAck('-- breaking-change-ack:\n')).to.equal(false);
       expect(breaking.hasAck('SELECT 1; -- breaking-change-ack: trailing\n')).to.equal(false);
+    });
+
+    it('ignores an acknowledgement in the DOWN section', () => {
+      expect(breaking.hasAck('SELECT 1;\n-- DOWN\n-- breaking-change-ack: rollback\n')).to.equal(
+        false,
+      );
     });
   });
 });
@@ -177,6 +238,14 @@ describe('schema drift helpers', () => {
       expect(() =>
         drift.assertLocalUrl('postgres://yapbay:yapbay@db.example.com:5432/yapbay'),
       ).to.throw(/non-local/);
+    });
+
+    it('refuses a host override in the query string', () => {
+      for (const param of ['host=db.example.com', 'hostaddr=10.0.0.1', 'service=prod']) {
+        expect(() =>
+          drift.assertLocalUrl(`postgres://yapbay:yapbay@localhost/postgres?${param}`),
+        ).to.throw(/parameter/);
+      }
     });
   });
 

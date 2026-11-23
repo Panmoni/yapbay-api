@@ -39,8 +39,6 @@ const dbNames = {
   migrated: `schema_drift_${process.pid}_migrated_test`,
 };
 
-class SetupError extends Error {}
-
 function run(cmd, args, input) {
   return execFileSync(cmd, args, {
     input,
@@ -74,12 +72,6 @@ function dropDatabases() {
 
 /** @returns {string | null} the unified diff, or null when in sync */
 function check() {
-  try {
-    assertLocalUrl(adminUrl);
-  } catch (error) {
-    throw new SetupError(error.message);
-  }
-
   const pending = migrationsAfterBaseline(listMigrationFiles(migrationsDir));
   const urls = {};
   for (const [role, name] of Object.entries(dbNames)) {
@@ -88,7 +80,7 @@ function check() {
       psql(adminUrl, ['-c', `DROP DATABASE IF EXISTS ${name}`]);
       psql(adminUrl, ['-c', `CREATE DATABASE ${name}`]);
     } catch (error) {
-      throw new SetupError(`cannot create ${name}: ${stderrOf(error)}`);
+      throw new Error(`cannot create ${name}: ${stderrOf(error)}`);
     }
     try {
       psql(urls[role], ['-f', schemaFile]);
@@ -135,6 +127,14 @@ function check() {
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+}
+
+// Refuse before anything connects: the cleanup below drops databases too.
+try {
+  assertLocalUrl(adminUrl);
+} catch (error) {
+  console.error(`schema drift check could not run: ${error.message}`);
+  process.exit(2);
 }
 
 let exitCode = 0;

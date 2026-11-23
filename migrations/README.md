@@ -49,10 +49,20 @@ checksum. The set is frozen: CI rejects any `NNNN-` file numbered above `0039`.
 ### Breaking-change check (`pnpm check:breaking-migrations`)
 
 During a rolling deploy the old container keeps serving while the new one
-migrates. The check fails when a timestamped migration contains `DROP COLUMN`,
-`DROP TABLE`, `RENAME`, or `ALTER COLUMN … TYPE` (any type change: a static
-scan cannot tell widening from narrowing) above its `-- DOWN` marker. Comments
-and quoted text do not count. If the change is safe, say why in the file:
+migrates. Above its `-- DOWN` marker, a timestamped migration fails the check
+when it:
+
+- drops a column (`DROP [COLUMN]` in an `ALTER TABLE`), a table, a view, a
+  function, a type or a schema
+- renames anything (`RENAME`)
+- changes a column type (`ALTER [COLUMN] … TYPE`; a static scan cannot tell
+  widening from narrowing, so every type change counts)
+- makes a column `SET NOT NULL`
+
+Comments and quoted text do not count. The check does not catch every hazard
+(an `ADD COLUMN … NOT NULL` with no default also breaks old inserts), so review
+still matters. If the change is safe, say why in the file, above `-- DOWN`. One
+acknowledgement covers the whole file:
 
 ```sql
 -- breaking-change-ack: no released code reads accounts.legacy_flag since v1.4

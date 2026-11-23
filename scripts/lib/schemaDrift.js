@@ -21,7 +21,7 @@ const { compareMigrationNames } = require('./migrationNames');
 // Known gap: schema.sql does not yet reflect migrations 0028 through this
 // baseline (PAN-525), so a new migration that alters one of those objects
 // fails here until that sync lands.
-const SCHEMA_SQL_SYNCED_THROUGH = '20261122-182320-idempotency-pending-placeholder.sql';
+const SCHEMA_SQL_SYNCED_THROUGH = '20261123-132523-add-status-history-tables.sql';
 
 /**
  * @param {string[]} files migration filenames
@@ -80,7 +80,14 @@ function normalizeDump(text) {
 
 /** Throws unless the URL points at this machine: the check creates and drops databases. */
 function assertLocalUrl(url) {
-  const host = new URL(url).hostname.replace(/^\[|\]$/g, '');
+  const parsed = new URL(url);
+  // libpq lets these query parameters override the host in the URL.
+  for (const param of ['host', 'hostaddr', 'service']) {
+    if (parsed.searchParams.has(param)) {
+      throw new Error(`refusing a database URL with a "${param}" parameter`);
+    }
+  }
+  const host = parsed.hostname.replace(/^\[|\]$/g, '');
   if (!['localhost', '127.0.0.1', '::1'].includes(host)) {
     throw new Error(`refusing to create databases on non-local host "${host}"`);
   }

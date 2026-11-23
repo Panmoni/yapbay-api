@@ -51,8 +51,8 @@ jobs:
       - name: Migration name check
         run: pnpm run check:migrations
 
-      # Fails when a timestamped migration drops a column or table, renames
-      # something or changes a column type without a
+      # Fails when a timestamped migration drops, renames or retypes
+      # something, or sets a column NOT NULL, without a
       # `-- breaking-change-ack: <reason>` comment: the old container still
       # serves during a rolling deploy.
       - name: Breaking migration check

@@ -84,8 +84,15 @@ const ACK = /^--[ \t]*audit-ack:[ \t]*(destructive|fk-index|large-table-lock|sch
 // Breaking-change kinds that lose data; RENAME and SET NOT NULL do not.
 const BREAKING_DESTRUCTIVE = /^DROP |^column type change/;
 
-// [schema.]name, unquoted. Quoted identifiers are blanked by the scanner and never match.
-const NAME = String.raw`(?:\w+\.)?(\w+)`;
+// [schema.]name, each part optionally double-quoted; group 1 is the bare name.
+const NAME = String.raw`(?:"?\w+"?\.)?"?(\w+)"?`;
+const CONSTRAINT_NAME = String.raw`(?:CONSTRAINT\s+"?\w+"?\s+)?`;
+const COLUMN = String.raw`"?\w+"?`;
+
+/** A capture group, '' when it did not take part in the match. */
+function g(m: RegExpMatchArray, i: number): string {
+  return m[i] ?? '';
+}
 
 interface Statement {
   start: number; // offset in the up section
@@ -106,6 +113,32 @@ function statements(code: string, skeleton: string): Statement[] {
         out.push({ text: code.slice(start, i), start });
       }
       start = i + 1;
+    }
+  }
+  return out.flatMap((s) => [s, ...bodyStatements(s)]);
+}
+
+const DOLLAR_BODY = /\$(\w*)\$([\s\S]*?)\$\1\$/g;
+const BODY_BREAK = /;|\b(?:BEGIN|THEN|ELSE|LOOP|DECLARE)\b/gi;
+
+/**
+ * The statements inside a DO block or function body, split at `;` and at the
+ * PL/pgSQL keywords that open a nested statement, so the same checks see them.
+ */
+function bodyStatements(s: Statement): Statement[] {
+  const out: Statement[] = [];
+  for (const m of s.text.matchAll(DOLLAR_BODY)) {
+    const body = g(m, 2);
+    const bodyStart = s.start + (m.index ?? 0) + g(m, 1).length + 2;
+    let from = 0;
+    for (const b of [...body.matchAll(BODY_BREAK), null]) {
+      const to = b ? (b.index ?? 0) : body.length;
+      if (body.slice(from, to).trim()) {
+        out.push({ start: bodyStart + from, text: body.slice(from, to) });
+      }
+      if (b) {
+        from = to + b[0].length;
+      }
     }
   }
   return out;
@@ -130,8 +163,11 @@ function topLevelParts(body: string): string[] {
   return parts.map((p) => p.trim()).filter(Boolean);
 }
 
+/** Column names of a key or index list, without sort order, opclass or quotes. */
 function columnList(list: string): string[] {
-  return list.split(',').map((c) => c.trim().toLowerCase());
+  return list
+    .split(',')
+    .map((c) => (c.trim().split(/\s+/)[0] ?? '').replace(/"/g, '').toLowerCase());
 }
 
 /** The body between the first `(` at or after `from` and its matching `)`. */
@@ -175,11 +211,14 @@ const ALTER_TABLE = new RegExp(
   'i',
 );
 const CREATE_INDEX = new RegExp(
-  String.raw`^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+(CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?:\w+\s+)?ON\s+(?:ONLY\s+)?${NAME}(?:\s+USING\s+\w+)?\s*\(([^)]*)\)`,
+  String.raw`^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+(CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?:[\w."]+\s+)?ON\s+(?:ONLY\s+)?${NAME}(?:\s+USING\s+\w+)?\s*\(([^)]*)\)`,
   'i',
 );
-const TABLE_KEY = /^(?:CONSTRAINT\s+\w+\s+)?(?:PRIMARY\s+KEY|UNIQUE)\s*\(([^)]*)\)/i;
-const TABLE_FK = /^(?:CONSTRAINT\s+\w+\s+)?FOREIGN\s+KEY\s*\(([^)]*)\)/i;
+const TABLE_KEY = new RegExp(
+  String.raw`^${CONSTRAINT_NAME}(?:PRIMARY\s+KEY|UNIQUE)\s*\(([^)]*)\)`,
+  'i',
+);
+const TABLE_FK = new RegExp(String.raw`^${CONSTRAINT_NAME}FOREIGN\s+KEY\s*\(([^)]*)\)`, 'i');
 const INLINE_KEY = /\b(?:PRIMARY\s+KEY|UNIQUE)\b/i;
 
 /**
@@ -191,22 +230,22 @@ function scanKeys(stmts: Statement[], fks: ForeignKey[], indexes: IndexMap): voi
   const scanElement = (table: string, element: string, offset: number) => {
     const key = element.match(TABLE_KEY);
     if (key) {
-      addIndex(indexes, table, columnList(key[1]));
+      addIndex(indexes, table, columnList(g(key, 1)));
       return;
     }
     const fk = element.match(TABLE_FK);
     if (fk) {
-      fks.push({ table, columns: columnList(fk[1]), offset });
+      fks.push({ table, columns: columnList(g(fk, 1)), offset });
       return;
     }
     if (/^(?:CONSTRAINT|CHECK|EXCLUDE|LIKE)\b/i.test(element)) {
       return;
     }
-    const column = element.match(/^(\w+)\s/);
+    const column = element.match(/^"?(\w+)"?\s/);
     if (!column) {
       return;
     }
-    const name = column[1].toLowerCase();
+    const name = g(column, 1).toLowerCase();
     if (INLINE_KEY.test(element)) {
       addIndex(indexes, table, [name]);
     }
@@ -221,7 +260,7 @@ function scanKeys(stmts: Statement[], fks: ForeignKey[], indexes: IndexMap): voi
       const body = parenBody(s.text, created[0].length);
       if (body !== null) {
         for (const element of topLevelParts(body)) {
-          scanElement(created[1].toLowerCase(), element, s.start + s.text.indexOf(element));
+          scanElement(g(created, 1).toLowerCase(), element, s.start + s.text.indexOf(element));
         }
       }
       continue;
@@ -232,7 +271,7 @@ function scanKeys(stmts: Statement[], fks: ForeignKey[], indexes: IndexMap): voi
         const add = action.match(/^ADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?/i);
         if (add) {
           scanElement(
-            altered[1].toLowerCase(),
+            g(altered, 1).toLowerCase(),
             action.slice(add[0].length),
             s.start + s.text.indexOf(action),
           );
@@ -242,18 +281,27 @@ function scanKeys(stmts: Statement[], fks: ForeignKey[], indexes: IndexMap): voi
     }
     const index = s.text.match(CREATE_INDEX);
     if (index) {
-      addIndex(indexes, index[2], columnList(index[3]));
+      addIndex(indexes, g(index, 2), columnList(g(index, 3)));
     }
   }
 }
 
+/** True when the index's leading columns are exactly the key's columns, in any order. */
 function covers(index: string[], fk: string[]): boolean {
-  return fk.every((col, i) => index[i] === col);
+  const lead = new Set(index.slice(0, fk.length));
+  return index.length >= fk.length && fk.every((col) => lead.has(col));
+}
+
+/** The scanner blanks quoted identifiers; restore their text (same length, same offsets). */
+function restoreQuotedIdentifiers(code: string, original: string): string {
+  return code.replace(/"[^"]*"/g, (m: string, offset: number) =>
+    original.slice(offset, offset + m.length),
+  );
 }
 
 function codeOf(sql: string): { code: string; stmts: Statement[] } {
   const up = breaking.upSection(sql);
-  const code = breaking.blankCommentsAndStrings(up);
+  const code = restoreQuotedIdentifiers(breaking.blankCommentsAndStrings(up), up);
   const skeleton = breaking.blankCommentsAndStrings(up, { blankDollarBodies: true });
   return { code, stmts: statements(code, skeleton) };
 }
@@ -264,7 +312,7 @@ function ackedChecks(sql: string): Set<string> {
     onLineComment: (text, ownLine) => {
       const m = text.match(ACK);
       if (ownLine && m) {
-        acked.add(m[1].toLowerCase());
+        acked.add(g(m, 1).toLowerCase());
       }
     },
   });
@@ -295,7 +343,7 @@ function largeTableLocks(code: string, stmts: Statement[]): Finding[] {
   const found: Finding[] = [];
   // A table created in this migration is empty, so locking it costs nothing.
   const created = new Set(
-    stmts.map((s) => s.text.match(CREATE_TABLE)?.[1].toLowerCase()).filter(Boolean),
+    stmts.map((s) => s.text.match(CREATE_TABLE)?.[1]?.toLowerCase()).filter(Boolean),
   );
   const isLarge = (table: string) =>
     LARGE_TABLES.has(table.toLowerCase()) && !created.has(table.toLowerCase());
@@ -307,25 +355,42 @@ function largeTableLocks(code: string, stmts: Statement[]): Finding[] {
     });
   for (const s of stmts) {
     const index = s.text.match(CREATE_INDEX);
-    if (index && !index[1] && isLarge(index[2])) {
-      push(s, index[2], 'CREATE INDEX without CONCURRENTLY blocks writes for the whole build');
+    if (index && !index[1] && isLarge(g(index, 2))) {
+      push(s, g(index, 2), 'CREATE INDEX without CONCURRENTLY blocks writes for the whole build');
       continue;
     }
     const altered = s.text.match(ALTER_TABLE);
-    if (altered && isLarge(altered[1])) {
-      const table = altered[1];
+    if (altered && isLarge(g(altered, 1))) {
+      const table = g(altered, 1);
       for (const action of topLevelParts(s.text.slice(altered[0].length))) {
-        if (/^ADD\s+(?:CONSTRAINT\s+\w+\s+)?(?:FOREIGN\s+KEY|CHECK)\b/i.test(action)) {
+        if (
+          new RegExp(String.raw`^ADD\s+${CONSTRAINT_NAME}(?:FOREIGN\s+KEY|CHECK)\b`, 'i').test(
+            action,
+          )
+        ) {
           if (!/\bNOT\s+VALID\b/i.test(action)) {
             push(s, table, 'ADD CONSTRAINT without NOT VALID scans the table under lock');
           }
-        } else if (/^ADD\s+(?:CONSTRAINT\s+\w+\s+)?(?:PRIMARY\s+KEY|UNIQUE)\b/i.test(action)) {
+        } else if (
+          new RegExp(String.raw`^ADD\s+${CONSTRAINT_NAME}(?:PRIMARY\s+KEY|UNIQUE)\b`, 'i').test(
+            action,
+          )
+        ) {
           if (!/\bUSING\s+INDEX\b/i.test(action)) {
             push(s, table, 'ADD PRIMARY KEY/UNIQUE builds its index under ACCESS EXCLUSIVE');
           }
-        } else if (/^ALTER\s+(?:COLUMN\s+)?\w+\s+(?:SET\s+DATA\s+)?TYPE\b/i.test(action)) {
+        } else if (
+          new RegExp(
+            String.raw`^ALTER\s+(?:COLUMN\s+)?${COLUMN}\s+(?:SET\s+DATA\s+)?TYPE\b`,
+            'i',
+          ).test(action)
+        ) {
           push(s, table, 'ALTER COLUMN TYPE can rewrite the table under ACCESS EXCLUSIVE');
-        } else if (/^ALTER\s+(?:COLUMN\s+)?\w+\s+SET\s+NOT\s+NULL\b/i.test(action)) {
+        } else if (
+          new RegExp(String.raw`^ALTER\s+(?:COLUMN\s+)?${COLUMN}\s+SET\s+NOT\s+NULL\b`, 'i').test(
+            action,
+          )
+        ) {
           push(s, table, 'SET NOT NULL scans the table under ACCESS EXCLUSIVE');
         }
       }
@@ -337,8 +402,9 @@ function largeTableLocks(code: string, stmts: Statement[]): Finding[] {
         'i',
       ),
     );
-    if (other && isLarge(other[2])) {
-      push(s, other[2], `${other[1].trim().split(/\s+/)[0].toUpperCase()} takes a long lock`);
+    if (other && isLarge(g(other, 2))) {
+      const verb = g(other, 1).trim().split(/\s+/)[0] ?? '';
+      push(s, g(other, 2), `${verb.toUpperCase()} takes a long lock`);
     }
   }
   return found;
@@ -438,13 +504,19 @@ function main(argv: string[]): number {
   const migrationsDir = path.join(root, 'migrations');
   const schemaChanged = schemaChangedSince(root, base);
 
+  // Read once: every target audits against schema.sql and every other migration.
+  const schemaSql = readFileSync(schemaPath, 'utf8');
+  const migrationSql = new Map(
+    readdirSync(migrationsDir)
+      .filter((f) => f.endsWith('.sql'))
+      .map((f) => [path.join(migrationsDir, f), readFileSync(path.join(migrationsDir, f), 'utf8')]),
+  );
+
   let total = 0;
   for (const file of targets) {
     const otherSql = [
-      readFileSync(schemaPath, 'utf8'),
-      ...readdirSync(migrationsDir)
-        .filter((f) => f.endsWith('.sql') && path.join(migrationsDir, f) !== file)
-        .map((f) => readFileSync(path.join(migrationsDir, f), 'utf8')),
+      schemaSql,
+      ...[...migrationSql].filter(([other]) => other !== file).map(([, sql]) => sql),
     ];
     const rel = path.relative(root, file);
     const findings = auditMigration(readFileSync(file, 'utf8'), { otherSql, schemaChanged });

@@ -55,6 +55,9 @@ describe('pre-migration-audit', function () {
     ['20260201-000006-index-large-table.sql', 'large-table-lock', 'without CONCURRENTLY'],
     ['20260201-000008-fk-constraint-large-table.sql', 'large-table-lock', 'NOT VALID'],
     ['20260201-000008-fk-constraint-large-table.sql', 'fk-index', 'escrows(trade_id)'],
+    ['20260201-000013-do-block.sql', 'large-table-lock', 'NOT VALID'],
+    ['20260201-000013-do-block.sql', 'fk-index', 'escrows(trade_id)'],
+    ['20260201-000014-quoted-identifiers.sql', 'fk-index', 'trade_flags(trade_id)'],
   ];
   for (const [fixture, check, text] of flagged) {
     it(`flags [${check}] in ${fixture}`, () => {
@@ -73,6 +76,8 @@ describe('pre-migration-audit', function () {
 
   it('does not flag [schema-sync] for a data-only migration', () => {
     const r = audit('20260201-000003-delete-all.sql', false);
+    expect(r.status, r.stderr).to.equal(1);
+    expect(r.stderr).to.contain('[destructive]');
     expect(r.stderr).not.to.contain('[schema-sync]');
   });
 
@@ -83,6 +88,7 @@ describe('pre-migration-audit', function () {
     '20260201-000010-acknowledged-drop.sql',
     '20260201-000011-mentions-only.sql',
     '20260201-000012-new-large-table.sql',
+    '20260201-000015-index-variants.sql',
   ];
   for (const fixture of clean) {
     it(`passes ${fixture}`, () => {
@@ -101,5 +107,6 @@ describe('pre-migration-audit', function () {
   it('exits 2 on an unknown option', () => {
     const r = spawnSync(tsNode, [script, '--bogus'], { cwd: repoRoot, encoding: 'utf8' });
     expect(r.status).to.equal(2);
+    expect(r.stderr).to.contain("Unknown option '--bogus'");
   });
 });

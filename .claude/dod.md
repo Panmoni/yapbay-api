@@ -12,7 +12,7 @@ is still required.
 | The whole project type-checks | `pnpm exec tsc --noEmit` |
 | No amount is coerced to a JS number in routes, schemas or middleware | `pnpm check:coercion` |
 | Shell scripts pass shellcheck | `pnpm lint:shell` |
-| No moderate-or-worse advisory in dependencies | `pnpm audit --audit-level moderate` |
+| No moderate-or-worse advisory in dependencies outside the allowlist | `pnpm run audit:gate --audit-level moderate` |
 | Property tests pass | `pnpm test:property` |
 | OpenAPI document matches the routes | `pnpm test:contract` |
 | Only the intended files changed | `git status --short` and `git diff --stat main` |

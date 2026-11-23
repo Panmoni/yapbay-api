@@ -7,7 +7,7 @@
 #
 # Requires:
 #   - gh CLI authenticated (gh auth status)
-#   - yarn on PATH (from corepack)
+#   - pnpm on PATH (from corepack)
 #
 # Exits 0 whether or not vulnerabilities are found — the signal is the
 # issue/comment, not the exit code. The systemd unit can still see stderr
@@ -25,20 +25,20 @@ cd "$(dirname "$0")/../.." || exit 1
 # variable only on failure. `set -e` is off (we use `set -uo pipefail`),
 # so the `||` short-circuit works as intended here.
 pnpm_exit=0
-pnpm_out=$(pnpm audit --audit-level moderate 2>&1) || pnpm_exit=$?
+pnpm_out=$(pnpm run -s audit:gate --audit-level moderate 2>&1) || pnpm_exit=$?
 
 if [ "$pnpm_exit" -eq 0 ]; then
   echo "audit-notify: clean, no action needed."
   exit 0
 fi
 
-# Distinguish "vulnerabilities found" (the thing we want to alert on) from
-# "network error / registry unreachable / pnpm crashed" (transient, should
-# not spam the issue tracker). A real vulnerability report always contains
-# the word "vulnerabilities" in pnpm audit's output; a network failure
-# typically surfaces as ECONNREFUSED / ETIMEDOUT / ENOTFOUND / 5xx.
-if ! printf '%s' "$pnpm_out" | grep -qi 'vulnerabilities'; then
-  echo "audit-notify: pnpm audit failed without a vulnerability report (exit=$pnpm_exit)."
+# The audit gate (scripts/security/audit-gate.ts) exits 1 for blocking
+# advisories or expired allowlist entries, the thing we alert on, and 2 when
+# it could not run (registry unreachable, bad allowlist, unparseable output).
+# Treat 2 as transient so it does not spam the issue tracker; journald keeps
+# the output.
+if [ "$pnpm_exit" -ne 1 ]; then
+  echo "audit-notify: audit gate could not run (exit=$pnpm_exit)."
   echo "--- output ---"
   printf '%s\n' "$pnpm_out"
   echo "--- end ---"
@@ -58,15 +58,16 @@ pnpm_safe=$(printf '%s' "$pnpm_out" | sed 's/```/`` `/g')
 body=$(cat <<EOF
 Scheduled audit on \`${host}\` at \`${ts}\` found moderate+ severity vulnerabilities.
 
-### pnpm audit
+### audit gate
 \`\`\`
 ${pnpm_safe}
 \`\`\`
 
-Fix by upgrading the parent package or pinning a patched transitive via
-\`pnpm.overrides\` in \`package.json\`.
+Fix by upgrading the parent package, pinning a patched transitive via
+\`pnpm.overrides\` in \`package.json\`, or, for an advisory with no fix,
+adding a dated entry to \`scripts/security/audit-allowlist.json\`.
 
-Close when \`pnpm audit --audit-level moderate\` is clean.
+Close when \`pnpm run audit:gate\` passes.
 EOF
 )
 

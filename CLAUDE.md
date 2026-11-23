@@ -79,7 +79,7 @@ An agent adds the migration file and stops there. Rules: `.claude/rules/database
 ## Checks before a commit
 
 `.claude/dod.md` lists each done-condition with the command that proves it. CI
-(`.github/workflows/ci.yml`) runs lint, `tsc --noEmit`, `pnpm audit`, `check:coercion`,
+(`.github/workflows/ci.yml`) runs lint, `tsc --noEmit`, `pnpm run audit:gate`, `check:coercion`,
 property, contract, integration and full mocha suites.
 
 ## Rules for agents

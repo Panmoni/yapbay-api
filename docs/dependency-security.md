@@ -11,8 +11,9 @@ before every `git push`:
 2. Amount coercion check (`scripts/check-amount-coercion.sh`) — blocks
    `Number() / parseFloat() / parseInt()` applied to financial amount fields
    in `src/routes`, `src/schemas`, `src/middleware`
-3. `pnpm audit --audit-level moderate` — blocks the push if the dep tree has any
-   moderate+ severity vulnerabilities
+3. `pnpm run audit:gate --audit-level moderate` — blocks the push if the dep tree
+   has any moderate+ advisory not on the accepted-risk allowlist, or an expired
+   allowlist entry
 
 Install once per clone:
 
@@ -24,8 +25,8 @@ Bypass (sparingly): `git push --no-verify`
 
 ## 2. GitHub Actions CI (per-push / per-PR / daily)
 
-[.github/workflows/audit.yml](../.github/workflows/audit.yml) runs
-`pnpm audit --audit-level moderate` on:
+[.github/workflows/audit.yml](../.github/workflows/audit.yml) and the CI
+workflow run the audit gate (`pnpm run audit:gate --audit-level moderate`) on:
 
 - every push to `main`
 - every pull request
@@ -89,11 +90,15 @@ Ad-hoc from anywhere:
 bash scripts/security/audit-deps.sh
 ```
 
-Or raw:
+Or the same gate CI runs:
 
 ```bash
-pnpm audit --audit-level moderate
+pnpm run audit:gate --audit-level moderate
 ```
+
+The gate wraps `pnpm audit --json` with an accepted-risk allowlist
+(`scripts/security/audit-allowlist.json`). See
+[scripts/security/README.md](../scripts/security/README.md) for the entry format.
 
 ## Package manager: pnpm
 
@@ -119,11 +124,13 @@ An accidental `npm install` or `yarn install` is blocked by the
    - **Upgrade the parent package** (cleanest): `pnpm up <pkg>`
    - **Pin a patched transitive**: add `"<pkg>": "<version>"` to
      `pnpm.overrides` in `package.json`, then `pnpm install`
-   - **Accept risk** (rare): document in the issue, close with rationale
+   - **Accept risk** (rare, only when no fix exists): add an entry to
+     `scripts/security/audit-allowlist.json` with the advisory id, the reason
+     and an expiry date, and reference it in the issue
 
 4. Verify locally:
    ```bash
-   pnpm audit --audit-level moderate
+   pnpm run audit:gate --audit-level moderate
    pnpm build
    pnpm test
    ```

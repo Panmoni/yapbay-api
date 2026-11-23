@@ -36,11 +36,11 @@ jobs:
         # scripts/security/audit-gate.ts runs `pnpm audit --json`, applies the
         # accepted-risk allowlist (scripts/security/audit-allowlist.json) and
         # fails on any unlisted moderate+ advisory or expired allowlist entry.
-        # It also handles the retired quick-audit endpoint (HTTP 410) as a
-        # warning, not a finding.
+        # Only the retired quick-audit endpoint (HTTP 410) is a warning; any
+        # other audit error fails the job.
         run: |
           set -o pipefail
-          pnpm run -s audit:gate --audit-level moderate | tee pnpm-audit.txt
+          pnpm run -s audit:gate --audit-level moderate 2>&1 | tee pnpm-audit.txt
 
       # On failure, open a GitHub issue tagged [security]. GitHub's
       # notification system emails me@georgedonnelly.com when the configured

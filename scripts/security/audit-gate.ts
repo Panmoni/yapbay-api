@@ -20,7 +20,9 @@ import path from 'node:path';
 import {
   type AuditReport,
   evaluateAudit,
+  isRetiredAuditEndpoint,
   parseAllowlist,
+  parseAuditReport,
   SEVERITIES,
   type Severity,
 } from '../../src/utils/auditGate';
@@ -31,13 +33,16 @@ function parseArgs(argv: string[]): { threshold: Severity; allowlistPath: string
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const value = argv[i + 1];
-    if (arg === '--audit-level' && value !== undefined) {
+    if ((arg === '--audit-level' || arg === '--allowlist') && value === undefined) {
+      throw new Error(`missing value for ${arg}`);
+    }
+    if (arg === '--audit-level') {
       if (!SEVERITIES.includes(value as Severity)) {
         throw new Error(`--audit-level must be one of ${SEVERITIES.join(', ')}`);
       }
       threshold = value as Severity;
       i++;
-    } else if (arg === '--allowlist' && value !== undefined) {
+    } else if (arg === '--allowlist') {
       allowlistPath = path.resolve(value);
       i++;
     } else {
@@ -57,25 +62,32 @@ function main(): number {
   });
   const output = `${audit.stdout ?? ''}${audit.stderr ?? ''}`;
 
+  const today = new Date().toISOString().slice(0, 10);
+
   // npm retired the quick-audit endpoint in 2026 (HTTP 410) and some pnpm
-  // releases still call it. That is an outage, not a finding: keep the
-  // existing CI policy of warning and passing rather than blocking every PR.
-  if (output.includes('ERR_PNPM_AUDIT_BAD_RESPONSE')) {
-    console.log('::warning::pnpm audit endpoint unreachable (ERR_PNPM_AUDIT_BAD_RESPONSE).');
-    console.log('This is not a vulnerability finding. Skipping until pnpm upgrades.');
-    return 0;
+  // releases still call it. That one response is upstream rot, not a finding,
+  // so it warns instead of blocking every PR. Expired allowlist entries still
+  // fail. Any other bad response falls through and fails closed below.
+  if (isRetiredAuditEndpoint(output)) {
+    console.log('::warning::pnpm audit endpoint retired (HTTP 410); no advisories were checked.');
+    const expiredOnly = evaluateAudit({ advisories: {} }, allowlist, { threshold, today });
+    for (const e of expiredOnly.expired) {
+      console.log(`EXPIRED  allowlist entry ${e.id} expired ${e.expires}: re-assess or remove it.`);
+    }
+    return expiredOnly.expired.length === 0 ? 0 : 1;
   }
 
   let report: AuditReport;
   try {
-    report = JSON.parse(audit.stdout);
-  } catch {
-    console.error('audit-gate: could not parse `pnpm audit --json` output:');
+    report = parseAuditReport(JSON.parse(audit.stdout), audit.status);
+  } catch (error) {
+    console.error(
+      `audit-gate: pnpm audit did not produce a usable report (${error instanceof Error ? error.message : String(error)}):`,
+    );
     console.error(output.slice(0, 4000));
     return 2;
   }
 
-  const today = new Date().toISOString().slice(0, 10);
   const result = evaluateAudit(report, allowlist, { threshold, today });
 
   for (const a of result.allowed) {

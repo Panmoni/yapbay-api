@@ -14,7 +14,8 @@
 // (src/tests/utils/migrationHarness.ts).
 //
 // The status history migration (20261123-132523) is covered by
-// statusHistory.integration.test.ts on the same harness.
+// statusHistory.integration.test.ts on the same harness, and the admin audit
+// log migration (20261123-135856) by adminAudit.integration.test.ts.
 
 import { expect } from 'chai';
 import {

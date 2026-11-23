@@ -60,7 +60,7 @@ export class CeloService {
     const provider = new ethers.JsonRpcProvider(network.rpcUrl, celoNetwork);
     CeloService.providers.set(networkId, provider);
 
-    console.log(`Created provider for ${network.name}: ${network.rpcUrl}`);
+    console.log(`Created provider for ${network.name}`);
     return provider;
   }
 

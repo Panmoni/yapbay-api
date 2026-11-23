@@ -55,7 +55,7 @@ export class SolanaService {
     const connection = new Connection(network.rpcUrl);
     SolanaService.connections.set(networkId, connection);
 
-    console.log(`Created Solana connection for ${network.name}: ${network.rpcUrl}`);
+    console.log(`Created Solana connection for ${network.name}`);
     return connection;
   }
 

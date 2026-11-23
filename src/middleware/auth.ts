@@ -78,10 +78,11 @@ export const requireJWT = (req: AuthenticatedRequest, res: Response, next: NextF
       return;
     }
     req.user = decoded as CustomJwtPayload;
-    // The status history actor: wallet, else the token subject. Run the rest
-    // of the chain inside the context explicitly; the JWKS callback may not
-    // carry the request's async context.
-    const actor = getWalletAddressFromJWT(req) ?? req.user.sub;
+    // The status history actor is the wallet only: history rows can never be
+    // redacted, so the identity provider's subject id stays out of them. Run
+    // the rest of the chain inside the context explicitly; the JWKS callback
+    // may not carry the request's async context.
+    const actor = getWalletAddressFromJWT(req);
     runWithAuditContext({ source: 'api', actor }, next);
   });
 };

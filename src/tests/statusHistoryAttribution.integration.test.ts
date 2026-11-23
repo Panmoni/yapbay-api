@@ -156,6 +156,13 @@ describe('status history attribution (integration)', function attribution() {
 
     it('a failed write under a context rolls back and frees its client', async () => {
       const { trade } = await seedTrade();
+      const historyCount = async () =>
+        (
+          await query('SELECT count(*)::int AS n FROM trade_status_history WHERE trade_id = $1', [
+            trade.id,
+          ])
+        )[0].n as number;
+      const before = await historyCount();
       let failed = false;
       try {
         await runWithAuditContext({ source: 'api' }, () =>
@@ -165,10 +172,29 @@ describe('status history attribution (integration)', function attribution() {
         failed = true;
       }
       expect(failed).to.equal(true);
-      // The pooled client is usable again: a later read outside any
-      // transaction sees no leftover settings.
-      const rows = await query(`SELECT current_setting('yapbay.source', true) AS s`);
-      expect(rows[0].s ?? '').to.equal('');
+      expect(await historyCount()).to.equal(before);
+      const rows = await query('SELECT leg1_state FROM trades WHERE id = $1', [trade.id]);
+      expect(rows[0].leg1_state).to.equal('CREATED');
+      // Every client is back in the pool, none left inside a transaction:
+      // check out all of them at once and run a statement on each. A client
+      // left in an aborted transaction would reject it (25P02).
+      expect(pool.totalCount - pool.idleCount).to.equal(0);
+      const clients = await Promise.all(
+        Array.from({ length: pool.totalCount }, () => pool.connect()),
+      );
+      try {
+        for (const c of clients) {
+          const { rows: tx } = await c.query(
+            `SELECT now() = statement_timestamp() AS idle, current_setting('yapbay.source', true) AS s`,
+          );
+          expect(tx[0].idle).to.equal(true);
+          expect(tx[0].s ?? '').to.equal('');
+        }
+      } finally {
+        for (const c of clients) {
+          c.release();
+        }
+      }
     });
   });
 

@@ -120,10 +120,15 @@ export async function query(text: string, params?: unknown[], options: QueryOpti
   const attempts = options.idempotent || readOnly ? MAX_ATTEMPTS : 1;
   // A write under an audit context runs in its own transaction, so the
   // transaction-local yapbay.actor / yapbay.source reach the status history
-  // triggers. Autocommit would drop them.
+  // triggers. Autocommit would drop them. Never send a statement that cannot
+  // run in a transaction block (VACUUM, CREATE INDEX CONCURRENTLY, its own
+  // BEGIN/COMMIT) through query() under a context.
   const audit = readOnly ? undefined : currentAuditContext();
   let retries = attempts;
   let lastError: Error | unknown = null;
+  // True when the last failure hit an audited write before COMMIT was sent:
+  // its transaction never committed, so nothing was written.
+  let failedBeforeCommit = false;
 
   while (retries > 0) {
     const client = await pool.connect();
@@ -131,13 +136,17 @@ export async function query(text: string, params?: unknown[], options: QueryOpti
     // returning a dead socket to the pool.
     let broken: Error | undefined;
     let inTransaction = false;
+    let commitSent = false;
     try {
       let res: QueryResult;
       if (audit) {
-        await client.query('BEGIN');
+        // Set before BEGIN: a client-side timeout on BEGIN leaves it in flight,
+        // and the ROLLBACK below must still run (a stray one only warns).
         inTransaction = true;
+        await client.query('BEGIN');
         await applyAuditSettings(client, audit);
         res = await client.query(text, params);
+        commitSent = true;
         await client.query('COMMIT');
         inTransaction = false;
       } else {
@@ -146,11 +155,16 @@ export async function query(text: string, params?: unknown[], options: QueryOpti
       return res.rows;
     } catch (err) {
       lastError = err;
+      failedBeforeCommit = audit !== undefined && !commitSent;
       if (inTransaction) {
         try {
           await client.query('ROLLBACK');
         } catch (rollbackError) {
           // Never hand a client stuck in a transaction back to the pool.
+          console.error(
+            '[DB] ROLLBACK failed after an audited write; destroying client:',
+            rollbackError,
+          );
           broken =
             rollbackError instanceof Error ? rollbackError : new Error(String(rollbackError));
         }
@@ -161,6 +175,16 @@ export async function query(text: string, params?: unknown[], options: QueryOpti
         (err as { code?: string }).code === '08006' || // Connection failure
         (err as { code?: string }).code === '08001' || // Unable to connect
         (err as { code?: string }).code === '57P01'; // Admin shutdown
+
+      if (audit && !isTransientError && !(err as { code?: string }).code) {
+        // No SQLSTATE: a client-side failure such as pg's query read timeout.
+        // The server may still be running BEGIN, the statement or COMMIT on
+        // this session, so never return it to the pool.
+        broken ??= err instanceof Error ? err : new Error(String(err));
+      }
+      if (!isTransientError && commitSent) {
+        console.error('[DB] COMMIT failed; commit state UNKNOWN, not retried:', err);
+      }
 
       if (!isTransientError) {
         // Non-transient error, don't retry
@@ -179,7 +203,12 @@ export async function query(text: string, params?: unknown[], options: QueryOpti
     }
   }
 
-  if (attempts === 1) {
+  if (attempts === 1 && failedBeforeCommit) {
+    console.error(
+      '[DB] Write failed on a connection error before COMMIT; not committed, not retried:',
+      lastError,
+    );
+  } else if (attempts === 1) {
     // Single-attempt statements are writes: the reset may have come after the
     // commit, so the operator must check the row before re-running anything.
     console.error(

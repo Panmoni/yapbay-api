@@ -14,15 +14,20 @@ interface Queryable {
 
 async function insertReturningId(db: Queryable, sql: string, params: unknown[]): Promise<number> {
   const res = await db.query(sql, params);
-  return res.rows[0].id as number;
+  const row = res.rows[0];
+  if (!row) {
+    throw new Error(`INSERT ... RETURNING id returned no row: ${sql}`);
+  }
+  return row.id as number;
 }
 
 export async function networkId(db: Queryable, name = 'solana-devnet'): Promise<number> {
   const res = await db.query('SELECT id FROM networks WHERE name = $1', [name]);
-  if (res.rows.length === 0) {
+  const row = res.rows[0];
+  if (!row) {
     throw new Error(`network ${name} not found; is the test DB bootstrapped?`);
   }
-  return res.rows[0].id as number;
+  return row.id as number;
 }
 
 export async function insertAccount(

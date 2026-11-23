@@ -28,6 +28,17 @@ The guard runs for every Mocha entrypoint that loads `.mocharc.json` or `.mochar
 - **Local runs.** `src/config/env.ts` loads `.env` with `override: true`, so a local `.env` replaces the `POSTGRES_URL` you export, and the guard above then refuses to run. Run from a checkout with no `.env`, or point `.env.local` at the test DB.
 
 
+## Migration Tests and Test Data
+
+Every migration that installs a trigger or constraint has a test in [migrationGuards.integration.test.ts](./migrationGuards.integration.test.ts) (the status history migration's is [statusHistory.integration.test.ts](./statusHistory.integration.test.ts)). Each test asserts the path the migration allows and the path it rejects. A new trigger or constraint migration adds a `describe` there.
+
+- **Harness:** [utils/migrationHarness.ts](./utils/migrationHarness.ts). `useRollbackClient()` gives a `describe` one client and wraps every test in `BEGIN`/`ROLLBACK`, so nothing persists — finalized and history rows cannot be deleted afterwards. `expectRejected` asserts the SQLSTATE inside a savepoint, so the test transaction stays usable.
+- **Fixtures:** [utils/dbFixtures.ts](./utils/dbFixtures.ts) builds minimal valid accounts, offers, trades, escrows and transactions. Tests and the seed script share it.
+- **Seed:** `pnpm db:seed:test` writes a small fixed data set (two accounts, an offer, one in-progress and one completed trade). Running it again does nothing.
+- **Clean:** `pnpm db:clean:test` truncates every table except `networks`, `migrations` and `schema_migrations`. It lifts the status history tables' TRUNCATE block for its own transaction only and restores each trigger's mode.
+
+Both scripts refuse any database whose name does not end in `_test` and exit non-zero. `YAPBAY_TEST_DB_OVERRIDE` is not honoured for them. `.env`, `.env.<NODE_ENV>` and `.env.local` override the shell's `POSTGRES_URL`, so check which URL those files set before you run them.
+
 ## Table of Contents
 
 1. [Test Environment Setup](#test-environment-setup)

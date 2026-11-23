@@ -59,6 +59,8 @@
     "migration:new": "node scripts/new-migration.js",
     "db:health": "node scripts/db/db-health-check.js",
     "db:health:verbose": "node scripts/db/db-health-check.js --verbose",
+    "db:seed:test": "ts-node scripts/db/seed-test.ts",
+    "db:clean:test": "ts-node scripts/db/clean-test.ts",
     "deploy:check": "node scripts/db/deployment-gate.js"
   },
   "author": "",

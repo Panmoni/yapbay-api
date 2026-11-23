@@ -8,8 +8,8 @@
 
 import { expect } from 'chai';
 import type { PoolClient } from 'pg';
-import pool from '../db';
 import { VALID_LEG_TRANSITIONS, VALID_OVERALL_TRANSITIONS } from '../utils/stateTransitions';
+import { useRollbackClient } from './utils/migrationHarness';
 
 // Leg states allowed by the trades.leg{1,2}_state CHECK constraints.
 // VALID_LEG_TRANSITIONS also lists COMPLETED as a leg target, which the
@@ -45,25 +45,14 @@ interface PgErr {
 describe('status history tables (integration)', function statusHistory() {
   this.timeout(10_000);
 
+  const db = useRollbackClient();
   let client: PoolClient;
   let networkId: number;
 
   before(async () => {
-    client = await pool.connect();
+    client = db();
     const res = await client.query(`SELECT id FROM networks WHERE name = 'solana-devnet'`);
     networkId = res.rows[0].id;
-  });
-
-  beforeEach(async () => {
-    await client.query('BEGIN');
-  });
-
-  afterEach(async () => {
-    await client.query('ROLLBACK');
-  });
-
-  after(() => {
-    client?.release();
   });
 
   async function insertTrade(fields: {

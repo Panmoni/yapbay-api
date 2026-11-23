@@ -20,6 +20,13 @@ const api = axios.create({
   },
 });
 
+function describeError(error: unknown): unknown {
+  if (axios.isAxiosError(error)) {
+    return error.response?.data ?? error.message;
+  }
+  return error instanceof Error ? error.message : error;
+}
+
 async function testRecordTransaction(): Promise<number | null> {
   try {
     const response = await api.post('/transactions/record', {
@@ -40,7 +47,7 @@ async function testRecordTransaction(): Promise<number | null> {
     console.log('Record Transaction Response:', response.data);
     return response.data.transactionId;
   } catch (error) {
-    console.error('Error recording transaction:', error.response?.data || (error as Error).message);
+    console.error('Error recording transaction:', describeError(error));
     return null;
   }
 }
@@ -50,10 +57,7 @@ async function testGetTradeTransactions(tradeId: number): Promise<void> {
     const response = await api.get(`/transactions/trade/${tradeId}`);
     console.log('Trade Transactions Response:', response.data);
   } catch (error) {
-    console.error(
-      'Error getting trade transactions:',
-      error.response?.data || (error as Error).message,
-    );
+    console.error('Error getting trade transactions:', describeError(error));
   }
 }
 
@@ -62,10 +66,7 @@ async function testGetUserTransactions(): Promise<void> {
     const response = await api.get('/transactions/user');
     console.log('User Transactions Response:', response.data);
   } catch (error) {
-    console.error(
-      'Error getting user transactions:',
-      error.response?.data || (error as Error).message,
-    );
+    console.error('Error getting user transactions:', describeError(error));
   }
 }
 

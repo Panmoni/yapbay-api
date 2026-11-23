@@ -1,4 +1,0 @@
-scripts/start-event-listener.ts: error TS2339: Property 'getListenerStatus' does not exist on type 'MultiNetworkEventListener'.
-scripts/test-transaction-endpoints.ts: error TS18046: 'error' is of type 'unknown'.
-scripts/test-transaction-endpoints.ts: error TS18046: 'error' is of type 'unknown'.
-scripts/test-transaction-endpoints.ts: error TS18046: 'error' is of type 'unknown'.

@@ -8,7 +8,10 @@ async function main() {
     await multiListener.startAllListeners();
 
     console.log('✅ Multi-network event listener started successfully');
-    console.log('📊 Listener status:', await multiListener.getListenerStatus());
+    console.log(
+      `📊 Listener status: ${multiListener.getListenerCount()} started, listening on:`,
+      multiListener.getActiveListeners().map((network) => network.name),
+    );
 
     // Keep the process running
     process.on('SIGINT', async () => {

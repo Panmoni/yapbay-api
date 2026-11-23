@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Apply schema + migrations to the ephemeral test Postgres started by
-# docker-compose.test.yml. Needs an empty database: schema.sql does not
-# re-run on top of itself, so recreate the database (or the compose volume)
-# before running it again.
+# docker-compose.test.yml. Safe to rerun: on a database it already
+# bootstrapped it skips schema.sql and only applies newer migrations. It
+# refuses a non-empty database with no recorded migrations.
 #
 # Usage:
 #   docker compose -f docker-compose.test.yml up -d
@@ -31,13 +31,36 @@ for i in $(seq 1 30); do
   fi
 done
 
-echo "bootstrap: applying schema.sql"
-PGPASSWORD=yapbay psql "$TEST_DB_URL" -v ON_ERROR_STOP=1 -f schema.sql
+# schema.sql only loads into an empty database, so pick the path from what the
+# database already holds: nothing (bootstrap it), a migrations table with
+# records (bootstrapped before: only run newer migrations), or anything else
+# (a partial or foreign schema: refuse rather than guess).
+public_tables=$(PGPASSWORD=yapbay psql "$TEST_DB_URL" -X -tA -v ON_ERROR_STOP=1 -c \
+  "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public'")
+# Postgres resolves every table a query names before running it, so the count
+# needs its own query once the table is known to exist.
+recorded_migrations=0
+if [ "$(PGPASSWORD=yapbay psql "$TEST_DB_URL" -X -tA -v ON_ERROR_STOP=1 -c \
+  "SELECT to_regclass('public.migrations') IS NOT NULL")" = "t" ]; then
+  recorded_migrations=$(PGPASSWORD=yapbay psql "$TEST_DB_URL" -X -tA -v ON_ERROR_STOP=1 -c \
+    "SELECT COUNT(*) FROM public.migrations")
+fi
 
-# Record the migrations schema.sql already contains, or migrate.js finds the
-# core tables with an empty migrations table and refuses to run.
-echo "bootstrap: recording migrations contained in schema.sql"
-PGPASSWORD=yapbay node scripts/register-schema-migrations.js "$TEST_DB_URL"
+if [ "$public_tables" -eq 0 ]; then
+  echo "bootstrap: applying schema.sql"
+  PGPASSWORD=yapbay psql "$TEST_DB_URL" -v ON_ERROR_STOP=1 -f schema.sql
+
+  # Record the migrations schema.sql already contains, or migrate.js finds the
+  # core tables with an empty migrations table and refuses to run.
+  echo "bootstrap: recording migrations contained in schema.sql"
+  PGPASSWORD=yapbay node scripts/register-schema-migrations.js "$TEST_DB_URL"
+elif [ "$recorded_migrations" -gt 0 ]; then
+  echo "bootstrap: already bootstrapped ($recorded_migrations migrations recorded); skipping schema.sql"
+else
+  echo "bootstrap: $TEST_DB_URL has $public_tables tables but no recorded migrations." >&2
+  echo "Refusing to load schema.sql on top of it. Recreate the database (docker compose -f docker-compose.test.yml down -v) and rerun." >&2
+  exit 1
+fi
 
 # The migration runner handles idempotency + drift detection. Point it at the
 # test DB via POSTGRES_URL so it doesn't touch anything else.

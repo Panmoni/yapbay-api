@@ -90,6 +90,25 @@ describe('Route validation contract', () => {
       expect(missing, 'admin write routes without runAdminWrite()').to.deep.equal([]);
     });
 
+    it('scans the admin routers', () => {
+      expect(
+        blocks.some((b) => b.label.includes('(src/routes/admin/')),
+        'no route found under src/routes/admin/',
+      ).to.equal(true);
+    });
+
+    it('mounts requireAdmin only on /admin, so every admin route is scanned', () => {
+      const uses = walkTs(ROUTES_DIR).flatMap((f) =>
+        readFileSync(f, 'utf8')
+          .split('\n')
+          .filter((line) => /\brequireAdmin\b/.test(line) && !/^\s*import\b/.test(line))
+          .map((line) => `${relative(process.cwd(), f)}: ${line.trim()}`),
+      );
+      expect(uses).to.deep.equal([
+        "src/routes/index.ts: router.use('/admin', requireAdmin, adminRouter);",
+      ]);
+    });
+
     it('every exemption names a route that still exists', () => {
       const labels = new Set(adminWrites.map((b) => b.label));
       expect(

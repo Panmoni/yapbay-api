@@ -47,6 +47,15 @@ function toJson(image: unknown): string | null {
  * The transaction also sets yapbay.actor and yapbay.source = 'admin', so the
  * status history rows the write produces name the admin too.
  *
+ * What `write` must do, which nothing here can check:
+ * - make every query through `client`; a query on the pool (`query`,
+ *   `withTransaction`) commits on its own, outside this transaction and
+ *   without the actor settings
+ * - read the before image with SELECT … FOR UPDATE, so it is the row the
+ *   write actually replaced
+ * - keep secrets (password hashes, tokens, keys) out of `before`/`after`:
+ *   the log is append-only, so an image can never be redacted
+ *
  * Every admin write route must go through this; the route validation
  * contract test fails on an admin write route that does not.
  */

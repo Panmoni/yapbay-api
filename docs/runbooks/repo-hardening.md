@@ -41,9 +41,11 @@ if using Repository Rulesets):
     scoped to this repo with **Administration: read**. The weekly
     `Branch Protection Audit` needs it — `GITHUB_TOKEN` cannot read
     branch protection.
-  - Optional (nightly only): `image-scan.yml`, `mutation-test.yml`,
-    `perf-regression.yml` — **do NOT** mark required; they run on
-    schedule, not per-PR.
+  - `image-scan.yml` (`Build, SBOM, Trivy gate`) runs on every PR and
+    push to `main`, but is not in `required-checks.txt` yet. Add it to
+    that file and to this rule together, once it has run green on `main`.
+  - Optional (nightly only): `mutation-test.yml`, `perf-regression.yml`
+    — **do NOT** mark required; they run on schedule, not per-PR.
 - ☑ Require signed commits
 - ☑ Require conversation resolution before merging
 - ☑ Do not allow bypassing the above settings

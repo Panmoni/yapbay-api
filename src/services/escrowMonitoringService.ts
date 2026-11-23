@@ -208,12 +208,14 @@ export class EscrowMonitoringService {
 
     const eligibleEscrows: number[] = [];
 
-    eligibilityResults.forEach((result, index) => {
-      if (result.status === 'fulfilled' && result.value) {
-        eligibleEscrows.push(escrowIds[index]);
-      } else if (result.status === 'rejected') {
+    // allSettled preserves order and length, so result i belongs to escrowIds[i].
+    escrowIds.forEach((escrowId, index) => {
+      const result = eligibilityResults[index];
+      if (result?.status === 'fulfilled' && result.value) {
+        eligibleEscrows.push(escrowId);
+      } else if (result?.status === 'rejected') {
         console.error(
-          `[EscrowMonitor] Failed to check eligibility for escrow ${escrowIds[index]}:`,
+          `[EscrowMonitor] Failed to check eligibility for escrow ${escrowId}:`,
           result.reason,
         );
       }

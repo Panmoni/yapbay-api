@@ -19,7 +19,7 @@
 ## Test plan
 
 <!-- How did you verify this works? Commands, URLs, screenshots welcome. -->
-- [ ] `pnpm lint` and `pnpm exec tsc --noEmit` pass
+- [ ] `pnpm lint` and `pnpm typecheck` pass
 - [ ] `pnpm build` succeeds
 - [ ] Tightly-related tests pass (list them)
 - [ ] Manual verification in dev / staging (describe)

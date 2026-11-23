@@ -40,19 +40,20 @@ export const restrictToOwner = (resourceType: 'account' | 'offer', resourceKey: 
         result = await query(`SELECT ${column} FROM ${table} WHERE id = $1`, [resourceId]);
       }
 
-      if (result.length === 0) {
+      const row = result[0];
+      if (!row) {
         sendAppError(req, res, new AppError(404, 'not_found', `${resourceType} not found`));
         return;
       }
-      const ownerField =
-        resourceType === 'offer' ? result[0].creator_account_id : result[0].wallet_address;
+      const ownerField = resourceType === 'offer' ? row.creator_account_id : row.wallet_address;
 
       let ownerWalletAddress: string;
       if (resourceType === 'offer') {
         const accountCheck = await query('SELECT wallet_address FROM accounts WHERE id = $1', [
           ownerField,
         ]);
-        if (accountCheck.length === 0) {
+        const account = accountCheck[0];
+        if (!account) {
           sendAppError(
             req,
             res,
@@ -60,7 +61,7 @@ export const restrictToOwner = (resourceType: 'account' | 'offer', resourceKey: 
           );
           return;
         }
-        const raw = accountCheck[0].wallet_address;
+        const raw = account.wallet_address;
         if (typeof raw !== 'string' || raw === '') {
           // Schema drift or soft-deleted account — fail loudly rather than
           // crashing on .toLowerCase(). 404 is the closest HTTP contract.

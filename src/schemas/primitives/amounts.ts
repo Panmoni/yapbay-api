@@ -29,6 +29,10 @@ const ESCROW_MAX_MICRO = 100n * 10n ** BigInt(USDC_DECIMAL_PLACES);
 function toScaled(s: string, decimalPlaces: number): bigint | null {
   try {
     const [intPart, fracPart = ''] = s.split('.');
+    // split() always yields at least one element; the guard only satisfies the type.
+    if (intPart === undefined) {
+      return null;
+    }
     const padded = fracPart.padEnd(decimalPlaces, '0').slice(0, decimalPlaces);
     return BigInt(intPart) * 10n ** BigInt(decimalPlaces) + BigInt(padded || '0');
   } catch {

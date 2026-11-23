@@ -400,8 +400,7 @@ describe('Multi-Network Transaction Tests', () => {
         { slot: 123_456_791, type: 'OTHER' },
       ];
 
-      for (let i = 0; i < transactionData.length; i++) {
-        const data = transactionData[i];
+      for (const [i, data] of transactionData.entries()) {
         const signature = `OrderTx${i}signature123456789012345678901234567890123456789012345678901234567890123`;
 
         await client.query(

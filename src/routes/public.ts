@@ -23,14 +23,14 @@ router.get(
           throw new Error('PRICING_SERVER_URL not configured in .env');
         }
 
-        const pricePromises = supportedPriceFiats.map((fiat) =>
-          axios.get(`${pricingServerUrl}/price?token=USDC&fiat=${fiat}`),
-        );
+        const pricePromises = supportedPriceFiats.map(async (fiat) => ({
+          fiat,
+          response: await axios.get(`${pricingServerUrl}/price?token=USDC&fiat=${fiat}`),
+        }));
 
         const responses = await Promise.all(pricePromises);
         const prices = responses.reduce(
-          (acc, response, index) => {
-            const fiat = supportedPriceFiats[index];
+          (acc, { fiat, response }) => {
             acc[fiat] = {
               price: response.data.data.price,
               timestamp: response.data.data.timestamp,

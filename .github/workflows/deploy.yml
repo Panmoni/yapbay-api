@@ -24,8 +24,8 @@ jobs:
       - uses: ./.github/actions/setup
       - name: Biome check
         run: pnpm lint
-      - name: TypeScript typecheck
-        run: pnpm exec tsc --noEmit
+      - name: TypeScript typecheck (src + scripts baseline)
+        run: pnpm typecheck
 
   deploy:
     needs: verify

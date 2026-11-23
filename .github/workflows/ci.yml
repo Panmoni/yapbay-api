@@ -29,8 +29,8 @@ jobs:
       - name: Biome check
         run: pnpm lint
 
-      - name: TypeScript typecheck
-        run: pnpm exec tsc --noEmit
+      - name: TypeScript typecheck (src + scripts baseline)
+        run: pnpm typecheck
 
       # Required on every PR. The pre-push hook runs the same check locally,
       # but CI is the authoritative gate. Accepted, unfixable advisories go in

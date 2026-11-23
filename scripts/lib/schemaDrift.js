@@ -18,10 +18,8 @@ const { compareMigrationNames } = require('./migrationNames');
 // The last migration the check does not replay. Every migration after it must
 // be reflected in schema.sql. Never move it forward to make drift pass: fold
 // the migration into schema.sql instead.
-// Known gap: when this check landed, schema.sql already lacked migrations
-// 0028 through this baseline (PAN-525 syncs them), so the baseline starts at
-// the newest migration of that day. Until the sync lands, a new migration that
-// alters one of those objects fails here.
+// The bootstrap path also records every migration up to here as applied
+// (scripts/register-schema-migrations.js), so schema.sql must contain them all.
 const SCHEMA_SQL_SYNCED_THROUGH = '20261123-132523-add-status-history-tables.sql';
 
 /**
@@ -35,6 +33,19 @@ function migrationsAfterBaseline(files, baseline = SCHEMA_SQL_SYNCED_THROUGH) {
     throw new Error(`baseline migration ${baseline} not found in migrations/`);
   }
   return files.filter((f) => compareMigrationNames(f, baseline) > 0).sort(compareMigrationNames);
+}
+
+/**
+ * The migrations schema.sql already contains: the baseline and everything
+ * before it. scripts/register-schema-migrations.js records these as applied
+ * after schema.sql bootstraps a database, so migrate.js runs only the rest.
+ *
+ * @param {string[]} files migration filenames
+ * @returns {string[]} files up to and including the baseline, in run order
+ */
+function migrationsThroughBaseline(files, baseline = SCHEMA_SQL_SYNCED_THROUGH) {
+  const after = new Set(migrationsAfterBaseline(files, baseline));
+  return files.filter((f) => !after.has(f)).sort(compareMigrationNames);
 }
 
 const DROPPED_LINE = [
@@ -103,6 +114,7 @@ function databaseUrl(baseUrl, dbName) {
 module.exports = {
   SCHEMA_SQL_SYNCED_THROUGH,
   migrationsAfterBaseline,
+  migrationsThroughBaseline,
   normalizeDump,
   assertLocalUrl,
   databaseUrl,

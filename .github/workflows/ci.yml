@@ -174,12 +174,10 @@ jobs:
           # the merge-base with main.
           fetch-depth: 0
       - uses: ./.github/actions/setup
-      - name: Apply schema
-        run: psql "$POSTGRES_URL" -f schema.sql
-      - name: Apply migrations
-        # Override flag is safe: DB name ends in `_test`. Set explicitly so
-        # the migration runner's safety check can't drift silently.
-        run: YAPBAY_TEST_DB_OVERRIDE=1 pnpm migrate
+      - name: Bootstrap test database
+        # schema.sql, then records the migrations it contains, then runs the
+        # rest through scripts/migrate.js. The DB name ends in `_test`.
+        run: TEST_POSTGRES_URL="$POSTGRES_URL" bash scripts/test-db-bootstrap.sh
       # Runs the integration specs plus the pure unit, property and contract
       # specs under c8 (.mocharc.coverage.json). Fails below the thresholds
       # in .c8rc.json.
@@ -261,13 +259,9 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - uses: ./.github/actions/setup
-      - name: Apply schema
-        run: psql "$POSTGRES_URL" -f schema.sql
-      - name: Apply migrations
-        # Legacy tests depend on tables created by migrations 0035-0038
-        # (idempotency_records, immutability triggers). Applying schema.sql
-        # alone produces spurious "table does not exist" failures that mask
-        # real legacy-test regressions.
-        run: YAPBAY_TEST_DB_OVERRIDE=1 pnpm migrate
+      - name: Bootstrap test database
+        # schema.sql, then records the migrations it contains, then runs the
+        # rest through scripts/migrate.js. The DB name ends in `_test`.
+        run: TEST_POSTGRES_URL="$POSTGRES_URL" bash scripts/test-db-bootstrap.sh
       - name: Run legacy tests
         run: pnpm test

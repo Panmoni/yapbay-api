@@ -61,11 +61,10 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - uses: ./.github/actions/setup
-      - name: Apply schema
-        run: psql "$POSTGRES_URL" -v ON_ERROR_STOP=1 -f schema.sql
-      - name: Apply migrations
-        # Override flag is safe: DB name ends in `_test`.
-        run: YAPBAY_TEST_DB_OVERRIDE=1 pnpm migrate
+      - name: Bootstrap test database
+        # schema.sql, then records the migrations it contains, then runs the
+        # rest through scripts/migrate.js. The DB name ends in `_test`.
+        run: TEST_POSTGRES_URL="$POSTGRES_URL" bash scripts/test-db-bootstrap.sh
       - name: Run ${{ matrix.suite }}
         run: ${{ matrix.command }}
       - name: Upload coverage report

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Apply schema + migrations to the ephemeral test Postgres started by
-# docker-compose.test.yml. Idempotent — safe to rerun.
+# docker-compose.test.yml. Needs an empty database: schema.sql does not
+# re-run on top of itself, so recreate the database (or the compose volume)
+# before running it again.
 #
 # Usage:
 #   docker compose -f docker-compose.test.yml up -d
@@ -31,6 +33,11 @@ done
 
 echo "bootstrap: applying schema.sql"
 PGPASSWORD=yapbay psql "$TEST_DB_URL" -v ON_ERROR_STOP=1 -f schema.sql
+
+# Record the migrations schema.sql already contains, or migrate.js finds the
+# core tables with an empty migrations table and refuses to run.
+echo "bootstrap: recording migrations contained in schema.sql"
+PGPASSWORD=yapbay node scripts/register-schema-migrations.js "$TEST_DB_URL"
 
 # The migration runner handles idempotency + drift detection. Point it at the
 # test DB via POSTGRES_URL so it doesn't touch anything else.

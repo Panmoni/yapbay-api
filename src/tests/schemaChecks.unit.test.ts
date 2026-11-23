@@ -262,6 +262,82 @@ describe('schema drift helpers', () => {
     });
   });
 
+  describe('migrationsThroughBaseline', () => {
+    const files = [
+      '20261201-000000-later.sql',
+      '20261122-182320-base.sql',
+      '0001-2025-01-01-a.sql',
+      '0039-2026-11-12-b.sql',
+    ];
+
+    it('returns the baseline and every file before it, in run order', () => {
+      expect(drift.migrationsThroughBaseline(files, '20261122-182320-base.sql')).to.deep.equal([
+        '0001-2025-01-01-a.sql',
+        '0039-2026-11-12-b.sql',
+        '20261122-182320-base.sql',
+      ]);
+    });
+
+    it('fails closed when the baseline file is missing', () => {
+      expect(() => drift.migrationsThroughBaseline(files, '20260101-000000-gone.sql')).to.throw(
+        /not found/,
+      );
+    });
+  });
+
+  describe('register-schema-migrations', () => {
+    const registerScript = path.join(repoRoot, 'scripts/register-schema-migrations.js');
+    const { assertLocalTestDb, buildInsert } = require(registerScript);
+
+    it('records every file, quoted, with its checksum and a rising applied_at', () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yapbay-register-'));
+      try {
+        fs.writeFileSync(path.join(dir, '0001-2025-01-01-a.sql'), 'SELECT 1;\n');
+        fs.writeFileSync(path.join(dir, "0002-2025-01-02-o'b.sql"), 'SELECT 1;\n');
+        const sql = buildInsert(['0001-2025-01-01-a.sql', "0002-2025-01-02-o'b.sql"], dir);
+        // sha256 of "SELECT 1;\n"
+        const sum = 'b4e0497804e46e0a0b0b8c31975b062152d551bac49c3c2e80932567b4085dcd';
+        expect(sql).to.equal(
+          'INSERT INTO migrations (filename, checksum, environment, applied_at) VALUES\n' +
+            `('0001-2025-01-01-a.sql', '${sum}', 'schema.sql', NOW() + INTERVAL '0 milliseconds'),\n` +
+            `('0002-2025-01-02-o''b.sql', '${sum}', 'schema.sql', NOW() + INTERVAL '1 milliseconds')\n` +
+            'ON CONFLICT (filename) DO NOTHING;\n',
+        );
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('accepts a local _test database', () => {
+      for (const url of [
+        'postgres://yapbay:yapbay@127.0.0.1:55432/yapbay_test',
+        'postgres://yapbay:yapbay@localhost:5432/yapbay_test',
+      ]) {
+        expect(() => assertLocalTestDb(url), url).to.not.throw();
+      }
+    });
+
+    it('refuses a remote host, a dbname override and a non-_test name', () => {
+      expect(() =>
+        assertLocalTestDb('postgres://yapbay:yapbay@db.example.com:5432/yapbay_test'),
+      ).to.throw(/non-local/);
+      expect(() =>
+        assertLocalTestDb('postgres://yapbay:yapbay@127.0.0.1:5432/yapbay_test?dbname=yapbay'),
+      ).to.throw(/dbname/);
+      expect(() => assertLocalTestDb('postgres://yapbay:yapbay@127.0.0.1:5432/yapbay')).to.throw(
+        /_test/,
+      );
+    });
+
+    it('exits non-zero before connecting when the guard refuses', () => {
+      const r = spawnSync('node', [registerScript, 'postgres://yapbay:yapbay@127.0.0.1:1/yapbay'], {
+        encoding: 'utf8',
+      });
+      expect(r.status).to.equal(2);
+      expect(r.stderr).to.match(/must end in _test/);
+    });
+  });
+
   describe('assertLocalUrl', () => {
     it('accepts local hosts', () => {
       for (const u of [

@@ -598,3 +598,589 @@ COMMENT ON COLUMN networks.arbitrator_address IS 'Arbitrator address for this ne
 COMMENT ON COLUMN networks.is_testnet IS 'Whether this is a testnet (true) or mainnet (false)';
 COMMENT ON COLUMN networks.is_active IS 'Whether this network is currently active and accepting new operations';
 COMMENT ON COLUMN networks.network_family IS 'Network family: evm for Ethereum-compatible chains, solana for Solana';
+-- ── Objects added by migrations 0004 through 20261123-135856 ──────────
+-- Each section names the migration it mirrors. The drift check
+-- (scripts/check-schema-drift.js) keeps this file equal to the migrations
+-- after its baseline. Older migrations that a later one superseded are
+-- deliberately not mirrored: see "Bootstrapping a test database" in
+-- migrations/README.md.
+
+-- Escrow contract version lookups (0025)
+CREATE INDEX idx_escrows_version ON escrows(version);
+
+-- Single-network uniqueness that production still enforces beside the
+-- per-network constraints above (0012, 0020). Both are stricter than the
+-- per-network ones: the same (transaction_hash, log_index), or the same
+-- (trade_id, onchain_escrow_id), cannot repeat across networks either.
+ALTER TABLE contract_events
+  ADD CONSTRAINT contract_events_unique_tx_log UNIQUE (transaction_hash, log_index);
+
+CREATE UNIQUE INDEX idx_unique_trade_onchain_escrow
+ON escrows (trade_id, onchain_escrow_id)
+WHERE onchain_escrow_id IS NOT NULL;
+
+COMMENT ON INDEX idx_unique_trade_onchain_escrow IS
+'Ensures that there is only one escrow record per trade_id and onchain_escrow_id combination. This prevents duplicate escrow records from being created by different processes.';
+
+COMMENT ON COLUMN accounts.wallet_address IS 'Wallet address - 42 chars for EVM (0x...), 44 chars for Solana';
+COMMENT ON COLUMN transactions.updated_at IS 'Timestamp when the transaction record was last updated';
+COMMENT ON COLUMN trades.leg1_escrow_address IS 'The address of the escrow contract. This is not unique as all escrows use the same contract address. The unique identifier for an escrow is the escrow_id from the blockchain.';
+COMMENT ON COLUMN escrows.escrow_address IS 'The address of the escrow contract. This is not unique as all escrows use the same contract address.';
+COMMENT ON COLUMN escrows.onchain_escrow_id IS 'The escrow ID from the blockchain, which is different from the database ID.';
+COMMENT ON COLUMN escrows.version IS 'The version of the escrow contract that created this escrow. Extracted from the EscrowCreated event.';
+COMMENT ON TABLE escrow_id_mapping IS 'Maps blockchain escrow IDs to database escrow IDs for better synchronization';
+
+-- 15. migrations: applied migration files (0033). A database bootstrapped
+-- from this file records the migrations it contains through
+-- scripts/register-schema-migrations.js, then runs the rest with migrate.js.
+CREATE TABLE migrations (
+    id SERIAL PRIMARY KEY,
+    filename VARCHAR(255) NOT NULL UNIQUE,
+    applied_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    checksum VARCHAR(64),
+    execution_time_ms INTEGER,
+    environment VARCHAR(20) DEFAULT 'production',
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE INDEX idx_migrations_filename ON migrations(filename);
+CREATE INDEX idx_migrations_applied_at ON migrations(applied_at);
+CREATE INDEX idx_migrations_environment ON migrations(environment);
+
+COMMENT ON TABLE migrations IS 'Tracks which database migrations have been applied';
+COMMENT ON COLUMN migrations.filename IS 'Name of the migration file (e.g., 0021-2025-04-29-add-missing-columns.sql)';
+COMMENT ON COLUMN migrations.applied_at IS 'When this migration was applied';
+COMMENT ON COLUMN migrations.checksum IS 'SHA-256 hash of the migration file for integrity verification';
+COMMENT ON COLUMN migrations.execution_time_ms IS 'How long the migration took to execute in milliseconds';
+COMMENT ON COLUMN migrations.environment IS 'Which environment this migration was applied to';
+
+-- 16. cloudflare_ip_bans and suspicious_activity_log: IP ban tracking (0034)
+CREATE TABLE cloudflare_ip_bans (
+  id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
+  ip_address INET NOT NULL UNIQUE,
+  ban_reason TEXT NOT NULL,
+  pattern_matched TEXT NOT NULL,
+  request_path TEXT,
+  user_agent TEXT,
+  cloudflare_rule_id TEXT,
+  api_success BOOLEAN DEFAULT FALSE,
+  api_error_message TEXT,
+  banned_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  unbanned_at TIMESTAMPTZ,
+  unban_reason TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE suspicious_activity_log (
+  id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
+  ip_address TEXT NOT NULL,
+  pattern_type TEXT NOT NULL,
+  pattern_matched TEXT NOT NULL,
+  request_path TEXT NOT NULL,
+  request_method TEXT NOT NULL,
+  user_agent TEXT,
+  ban_attempted BOOLEAN DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_suspicious_activity_ip ON suspicious_activity_log (ip_address);
+CREATE INDEX idx_suspicious_activity_created ON suspicious_activity_log (created_at);
+CREATE INDEX idx_cf_ip_bans_expires ON cloudflare_ip_bans (expires_at) WHERE unbanned_at IS NULL;
+
+-- 17. idempotency_records: cached responses for Idempotency-Key replays
+-- (0035, scoped per user by 0036, pending placeholder by 20261122-182320).
+-- A placeholder row has NULL response_status and NULL response_body while
+-- its request runs; the CHECK keeps the two NULL together.
+CREATE TABLE idempotency_records (
+  id BIGSERIAL PRIMARY KEY,
+  key TEXT NOT NULL,
+  user_sub TEXT,
+  route TEXT NOT NULL,
+  request_hash TEXT NOT NULL,
+  response_status INTEGER,
+  response_body JSONB,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  expires_at TIMESTAMPTZ NOT NULL DEFAULT (NOW() + INTERVAL '24 hours'),
+  CONSTRAINT idempotency_records_pending_consistent
+    CHECK ((response_status IS NULL) = (response_body IS NULL))
+);
+
+CREATE INDEX idx_idempotency_records_expires ON idempotency_records (expires_at);
+CREATE INDEX idx_idempotency_records_user_sub ON idempotency_records (user_sub)
+  WHERE user_sub IS NOT NULL;
+CREATE UNIQUE INDEX uniq_idempotency_records_user_key ON idempotency_records (key, user_sub)
+  WHERE user_sub IS NOT NULL;
+CREATE UNIQUE INDEX uniq_idempotency_records_anon_key ON idempotency_records (key)
+  WHERE user_sub IS NULL;
+
+-- 18. Finalized-row immutability (0037, tightened by 0038). SQLSTATE YB001
+-- ("yapbay: finalized row") maps to HTTP 409 in src/utils/pgError.ts.
+CREATE OR REPLACE FUNCTION guard_finalized_escrows()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    IF OLD.state IN ('RELEASED', 'CANCELLED', 'AUTO_CANCELLED', 'RESOLVED') THEN
+      RAISE EXCEPTION 'escrow % is finalized (state=%), DELETE forbidden', OLD.id, OLD.state
+        USING ERRCODE = 'YB001', DETAIL = 'finalized_row';
+    END IF;
+    RETURN OLD;
+  END IF;
+
+  -- UPDATE: reject any change to a row whose OLD.state is terminal. This
+  -- also blocks terminal → terminal flips (e.g. RELEASED → RESOLVED) since
+  -- the check fires before NEW is evaluated.
+  IF OLD.state IN ('RELEASED', 'CANCELLED', 'AUTO_CANCELLED', 'RESOLVED') THEN
+    RAISE EXCEPTION 'escrow % is finalized (state=%), UPDATE forbidden', OLD.id, OLD.state
+      USING ERRCODE = 'YB001', DETAIL = 'finalized_row';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_guard_finalized_escrows
+  BEFORE UPDATE OR DELETE ON escrows
+  FOR EACH ROW
+  EXECUTE FUNCTION guard_finalized_escrows();
+
+CREATE OR REPLACE FUNCTION guard_finalized_trades()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    IF OLD.overall_status IN ('COMPLETED', 'CANCELLED') THEN
+      RAISE EXCEPTION 'trade % is finalized (overall_status=%), DELETE forbidden', OLD.id, OLD.overall_status
+        USING ERRCODE = 'YB001', DETAIL = 'finalized_row';
+    END IF;
+    RETURN OLD;
+  END IF;
+
+  IF OLD.overall_status IN ('COMPLETED', 'CANCELLED') THEN
+    RAISE EXCEPTION 'trade % is finalized (overall_status=%), UPDATE forbidden', OLD.id, OLD.overall_status
+      USING ERRCODE = 'YB001', DETAIL = 'finalized_row';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_guard_finalized_trades
+  BEFORE UPDATE OR DELETE ON trades
+  FOR EACH ROW
+  EXECUTE FUNCTION guard_finalized_trades();
+
+-- Transactions: status state-machine. Legitimate path is
+-- PENDING → SUCCESS/FAILED only. Once terminal, no change permitted.
+-- Other financial columns remain locked (hash, signature, addresses, etc.).
+CREATE OR REPLACE FUNCTION guard_transactions_append_only()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'transactions table is append-only, DELETE forbidden (id=%)', OLD.id
+      USING ERRCODE = 'YB001', DETAIL = 'finalized_row';
+  END IF;
+
+  -- Immutable financial columns. Listener may backfill error_message,
+  -- gas_used, block_number, and status (within the allowed transition set
+  -- enforced below).
+  IF OLD.transaction_hash IS DISTINCT FROM NEW.transaction_hash
+     OR OLD.signature IS DISTINCT FROM NEW.signature
+     OR OLD.sender_address IS DISTINCT FROM NEW.sender_address
+     OR OLD.receiver_or_contract_address IS DISTINCT FROM NEW.receiver_or_contract_address
+     OR OLD.network_id IS DISTINCT FROM NEW.network_id
+     OR OLD.related_trade_id IS DISTINCT FROM NEW.related_trade_id
+     OR OLD.related_escrow_db_id IS DISTINCT FROM NEW.related_escrow_db_id THEN
+    RAISE EXCEPTION 'transactions row % is append-only on financial columns', OLD.id
+      USING ERRCODE = 'YB001', DETAIL = 'finalized_row';
+  END IF;
+
+  -- Status state machine: PENDING may transition to any state (first
+  -- listener observation). Once SUCCESS or FAILED, the row is terminal —
+  -- no further status changes permitted.
+  IF OLD.status IN ('SUCCESS', 'FAILED') AND NEW.status IS DISTINCT FROM OLD.status THEN
+    RAISE EXCEPTION 'transaction % status is terminal (%) — cannot transition to %', OLD.id, OLD.status, NEW.status
+      USING ERRCODE = 'YB001', DETAIL = 'finalized_row';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_guard_transactions_append_only
+  BEFORE UPDATE OR DELETE ON transactions
+  FOR EACH ROW
+  EXECUTE FUNCTION guard_transactions_append_only();
+
+-- 19. Status history for trades, escrows and offers (20261123-132523)
+
+-- Append-only change history for trades, escrows and offers.
+--
+-- Without them a change overwrites the prior row and leaves no trail:
+-- contract_events records on-chain events only. These tables record every
+-- database-side change, whichever path made it (API, deadline job, escrow
+-- monitor, listener, admin action, manual SQL).
+--
+-- What is written, one row per changed parent row:
+--   INSERT  every non-null column, as {"old": null, "new": v}
+--   UPDATE  every column whose value changed (updated_at excluded); an UPDATE
+--           that changes nothing but updated_at writes no row
+--   DELETE  every non-null column, as {"old": v, "new": null}
+-- changed_fields is a JSONB object {column: {"old": v, "new": v}}.
+-- trade_status_history also carries old/new overall_status, leg1_state and
+-- leg2_state, and escrow_status_history old/new state, on every row — equal
+-- when the change was to another column. Offers have no status column, so
+-- offer_status_history carries changed_fields only.
+-- Rows in one table are ordered by id; created_at is clock_timestamp() at the
+-- change. TRUNCATE of a parent table is not recorded.
+--
+-- Attribution:
+--   db_user, txid  always set — session_user and the transaction id.
+--   actor, source  from the transaction-local settings yapbay.actor and
+--                  yapbay.source (SET LOCAL yapbay.actor = '...'). Advisory:
+--                  any session can set them, and no application code sets
+--                  them yet, so they are NULL until the app is wired to.
+--
+-- Contents: changed_fields copies trade, escrow and offer columns, which
+-- include bank names, wallet and escrow addresses, and offer terms text. The
+-- accounts table (email, phone, telegram) has no history trigger.
+--
+-- Append-only, and how far that holds: BEFORE UPDATE/DELETE/TRUNCATE triggers
+-- raise YB002 (DETAIL append_only_history) for every role. All history
+-- triggers are ENABLE ALWAYS, so they still fire under
+-- session_replication_role = 'replica', the documented bypass for the
+-- 0037/0038 finalized-row guards: a correction made through that bypass is
+-- recorded and cannot delete history. The table owner or a superuser can
+-- still disable or drop the triggers, or drop the tables; this does not
+-- defend against that role.
+--
+-- History rows have no foreign key to the parent: the trail must outlive a
+-- deleted parent, and a cascade would contradict append-only.
+--
+-- The block runs in one transaction, with a lock timeout so it never queues
+-- behind long transactions on trades, escrows or offers.
+
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+
+-- ── Shared helpers ────────────────────────────────────────────────────
+
+-- Diff two row images (to_jsonb(OLD), to_jsonb(NEW)). NULL means "no row".
+CREATE OR REPLACE FUNCTION status_history_diff(old_row JSONB, new_row JSONB)
+RETURNS JSONB
+LANGUAGE sql
+IMMUTABLE
+AS $$
+  SELECT COALESCE(
+    jsonb_object_agg(k, jsonb_build_object('old', old_row -> k, 'new', new_row -> k)),
+    '{}'::jsonb
+  )
+  FROM (
+    SELECT jsonb_object_keys(COALESCE(old_row, '{}'::jsonb)) AS k
+    UNION
+    SELECT jsonb_object_keys(COALESCE(new_row, '{}'::jsonb))
+  ) keys
+  WHERE k <> 'updated_at'
+    AND (old_row -> k) IS DISTINCT FROM (new_row -> k)
+    AND NOT (jsonb_typeof(COALESCE(old_row -> k, 'null'::jsonb)) = 'null'
+             AND jsonb_typeof(COALESCE(new_row -> k, 'null'::jsonb)) = 'null');
+$$;
+
+-- Raise on any UPDATE, DELETE or TRUNCATE of a history table.
+CREATE OR REPLACE FUNCTION forbid_status_history_mutation()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  RAISE EXCEPTION '% is append-only, % forbidden', TG_TABLE_NAME, TG_OP
+    USING ERRCODE = 'YB002', DETAIL = 'append_only_history';
+END;
+$$;
+
+-- ── trade_status_history ──────────────────────────────────────────────
+
+CREATE TABLE IF NOT EXISTS trade_status_history (
+    id BIGSERIAL PRIMARY KEY,
+    trade_id INTEGER NOT NULL,
+    operation VARCHAR(6) NOT NULL CHECK (operation IN ('INSERT', 'UPDATE', 'DELETE')),
+    old_overall_status TEXT,
+    new_overall_status TEXT,
+    old_leg1_state TEXT,
+    new_leg1_state TEXT,
+    old_leg2_state TEXT,
+    new_leg2_state TEXT,
+    changed_fields JSONB NOT NULL,
+    actor TEXT,
+    source TEXT,
+    db_user TEXT NOT NULL DEFAULT session_user,
+    txid BIGINT NOT NULL DEFAULT txid_current(),
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT clock_timestamp()
+);
+
+CREATE INDEX IF NOT EXISTS idx_trade_status_history_trade_id
+    ON trade_status_history(trade_id, id);
+
+CREATE OR REPLACE FUNCTION record_trade_status_history()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  old_row JSONB := CASE WHEN TG_OP = 'INSERT' THEN NULL ELSE to_jsonb(OLD) END;
+  new_row JSONB := CASE WHEN TG_OP = 'DELETE' THEN NULL ELSE to_jsonb(NEW) END;
+  diff JSONB := status_history_diff(old_row, new_row);
+BEGIN
+  IF TG_OP = 'UPDATE' AND diff = '{}'::jsonb THEN
+    RETURN NULL;
+  END IF;
+  INSERT INTO trade_status_history (
+    trade_id, operation,
+    old_overall_status, new_overall_status,
+    old_leg1_state, new_leg1_state,
+    old_leg2_state, new_leg2_state,
+    changed_fields, actor, source
+  ) VALUES (
+    COALESCE((new_row ->> 'id')::int, (old_row ->> 'id')::int), TG_OP,
+    old_row ->> 'overall_status', new_row ->> 'overall_status',
+    old_row ->> 'leg1_state', new_row ->> 'leg1_state',
+    old_row ->> 'leg2_state', new_row ->> 'leg2_state',
+    diff,
+    NULLIF(current_setting('yapbay.actor', true), ''),
+    NULLIF(current_setting('yapbay.source', true), '')
+  );
+  RETURN NULL;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_trade_status_history ON trades;
+CREATE TRIGGER trg_trade_status_history
+  AFTER INSERT OR UPDATE OR DELETE ON trades
+  FOR EACH ROW
+  EXECUTE FUNCTION record_trade_status_history();
+ALTER TABLE trades ENABLE ALWAYS TRIGGER trg_trade_status_history;
+
+-- ── escrow_status_history ─────────────────────────────────────────────
+
+CREATE TABLE IF NOT EXISTS escrow_status_history (
+    id BIGSERIAL PRIMARY KEY,
+    escrow_id INTEGER NOT NULL,
+    trade_id INTEGER,
+    operation VARCHAR(6) NOT NULL CHECK (operation IN ('INSERT', 'UPDATE', 'DELETE')),
+    old_state TEXT,
+    new_state TEXT,
+    changed_fields JSONB NOT NULL,
+    actor TEXT,
+    source TEXT,
+    db_user TEXT NOT NULL DEFAULT session_user,
+    txid BIGINT NOT NULL DEFAULT txid_current(),
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT clock_timestamp()
+);
+
+CREATE INDEX IF NOT EXISTS idx_escrow_status_history_escrow_id
+    ON escrow_status_history(escrow_id, id);
+CREATE INDEX IF NOT EXISTS idx_escrow_status_history_trade_id
+    ON escrow_status_history(trade_id);
+
+CREATE OR REPLACE FUNCTION record_escrow_status_history()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  old_row JSONB := CASE WHEN TG_OP = 'INSERT' THEN NULL ELSE to_jsonb(OLD) END;
+  new_row JSONB := CASE WHEN TG_OP = 'DELETE' THEN NULL ELSE to_jsonb(NEW) END;
+  diff JSONB := status_history_diff(old_row, new_row);
+BEGIN
+  IF TG_OP = 'UPDATE' AND diff = '{}'::jsonb THEN
+    RETURN NULL;
+  END IF;
+  INSERT INTO escrow_status_history (
+    escrow_id, trade_id, operation, old_state, new_state,
+    changed_fields, actor, source
+  ) VALUES (
+    COALESCE((new_row ->> 'id')::int, (old_row ->> 'id')::int),
+    COALESCE((new_row ->> 'trade_id')::int, (old_row ->> 'trade_id')::int),
+    TG_OP,
+    old_row ->> 'state', new_row ->> 'state',
+    diff,
+    NULLIF(current_setting('yapbay.actor', true), ''),
+    NULLIF(current_setting('yapbay.source', true), '')
+  );
+  RETURN NULL;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_escrow_status_history ON escrows;
+CREATE TRIGGER trg_escrow_status_history
+  AFTER INSERT OR UPDATE OR DELETE ON escrows
+  FOR EACH ROW
+  EXECUTE FUNCTION record_escrow_status_history();
+ALTER TABLE escrows ENABLE ALWAYS TRIGGER trg_escrow_status_history;
+
+-- ── offer_status_history ──────────────────────────────────────────────
+
+CREATE TABLE IF NOT EXISTS offer_status_history (
+    id BIGSERIAL PRIMARY KEY,
+    offer_id INTEGER NOT NULL,
+    operation VARCHAR(6) NOT NULL CHECK (operation IN ('INSERT', 'UPDATE', 'DELETE')),
+    changed_fields JSONB NOT NULL,
+    actor TEXT,
+    source TEXT,
+    db_user TEXT NOT NULL DEFAULT session_user,
+    txid BIGINT NOT NULL DEFAULT txid_current(),
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT clock_timestamp()
+);
+
+CREATE INDEX IF NOT EXISTS idx_offer_status_history_offer_id
+    ON offer_status_history(offer_id, id);
+
+CREATE OR REPLACE FUNCTION record_offer_status_history()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  old_row JSONB := CASE WHEN TG_OP = 'INSERT' THEN NULL ELSE to_jsonb(OLD) END;
+  new_row JSONB := CASE WHEN TG_OP = 'DELETE' THEN NULL ELSE to_jsonb(NEW) END;
+  diff JSONB := status_history_diff(old_row, new_row);
+BEGIN
+  IF TG_OP = 'UPDATE' AND diff = '{}'::jsonb THEN
+    RETURN NULL;
+  END IF;
+  INSERT INTO offer_status_history (
+    offer_id, operation, changed_fields, actor, source
+  ) VALUES (
+    COALESCE((new_row ->> 'id')::int, (old_row ->> 'id')::int),
+    TG_OP, diff,
+    NULLIF(current_setting('yapbay.actor', true), ''),
+    NULLIF(current_setting('yapbay.source', true), '')
+  );
+  RETURN NULL;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_offer_status_history ON offers;
+CREATE TRIGGER trg_offer_status_history
+  AFTER INSERT OR UPDATE OR DELETE ON offers
+  FOR EACH ROW
+  EXECUTE FUNCTION record_offer_status_history();
+ALTER TABLE offers ENABLE ALWAYS TRIGGER trg_offer_status_history;
+
+-- ── Append-only guards ────────────────────────────────────────────────
+
+DROP TRIGGER IF EXISTS trg_trade_status_history_append_only ON trade_status_history;
+CREATE TRIGGER trg_trade_status_history_append_only
+  BEFORE UPDATE OR DELETE ON trade_status_history
+  FOR EACH ROW EXECUTE FUNCTION forbid_status_history_mutation();
+DROP TRIGGER IF EXISTS trg_trade_status_history_no_truncate ON trade_status_history;
+CREATE TRIGGER trg_trade_status_history_no_truncate
+  BEFORE TRUNCATE ON trade_status_history
+  FOR EACH STATEMENT EXECUTE FUNCTION forbid_status_history_mutation();
+ALTER TABLE trade_status_history ENABLE ALWAYS TRIGGER trg_trade_status_history_append_only;
+ALTER TABLE trade_status_history ENABLE ALWAYS TRIGGER trg_trade_status_history_no_truncate;
+
+DROP TRIGGER IF EXISTS trg_escrow_status_history_append_only ON escrow_status_history;
+CREATE TRIGGER trg_escrow_status_history_append_only
+  BEFORE UPDATE OR DELETE ON escrow_status_history
+  FOR EACH ROW EXECUTE FUNCTION forbid_status_history_mutation();
+DROP TRIGGER IF EXISTS trg_escrow_status_history_no_truncate ON escrow_status_history;
+CREATE TRIGGER trg_escrow_status_history_no_truncate
+  BEFORE TRUNCATE ON escrow_status_history
+  FOR EACH STATEMENT EXECUTE FUNCTION forbid_status_history_mutation();
+ALTER TABLE escrow_status_history ENABLE ALWAYS TRIGGER trg_escrow_status_history_append_only;
+ALTER TABLE escrow_status_history ENABLE ALWAYS TRIGGER trg_escrow_status_history_no_truncate;
+
+DROP TRIGGER IF EXISTS trg_offer_status_history_append_only ON offer_status_history;
+CREATE TRIGGER trg_offer_status_history_append_only
+  BEFORE UPDATE OR DELETE ON offer_status_history
+  FOR EACH ROW EXECUTE FUNCTION forbid_status_history_mutation();
+DROP TRIGGER IF EXISTS trg_offer_status_history_no_truncate ON offer_status_history;
+CREATE TRIGGER trg_offer_status_history_no_truncate
+  BEFORE TRUNCATE ON offer_status_history
+  FOR EACH STATEMENT EXECUTE FUNCTION forbid_status_history_mutation();
+ALTER TABLE offer_status_history ENABLE ALWAYS TRIGGER trg_offer_status_history_append_only;
+ALTER TABLE offer_status_history ENABLE ALWAYS TRIGGER trg_offer_status_history_no_truncate;
+
+COMMIT;
+
+-- 20. Admin audit log (20261123-135856)
+
+-- Append-only record of every admin write: which admin did what, to which
+-- row, and what the row looked like before and after.
+--
+-- The status history tables (20261123-132523) record that a trade, escrow or
+-- offer changed. This table records the admin decision behind a change, and
+-- admin writes to tables that have no history trigger.
+--
+-- Written only by src/services/adminAudit.ts (runAdminWrite), in the same
+-- transaction as the admin write: a write that rolls back leaves no entry,
+-- and a write that commits always has one.
+--
+-- Columns:
+--   actor_id     the admin's JWT subject (the admin username)
+--   action       what the admin did, e.g. 'trade.update_bank'
+--   target_type  the kind of row changed, e.g. 'trade'
+--   target_id    its key, as text (trade ids, network ids, IP addresses)
+--   before       the row before the write, NULL for a create
+--   after        the row after the write, NULL for a delete
+--   request_id   the X-Request-Id of the HTTP request, for log correlation
+--   db_user, txid  session_user and the transaction id, always set
+--
+-- Append-only, and how far that holds: BEFORE UPDATE/DELETE/TRUNCATE
+-- triggers raise YB002 (DETAIL append_only_audit) for every role. They are
+-- ENABLE ALWAYS, so they still fire under session_replication_role =
+-- 'replica'. The table owner or a superuser can still disable or drop the
+-- triggers, or drop the table; this does not defend against that role.
+--
+-- No foreign key to the target row: the entry must outlive a deleted target.
+
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+
+CREATE TABLE IF NOT EXISTS admin_audit_log (
+    id BIGSERIAL PRIMARY KEY,
+    actor_id TEXT NOT NULL CHECK (actor_id <> ''),
+    action TEXT NOT NULL CHECK (action <> ''),
+    target_type TEXT NOT NULL CHECK (target_type <> ''),
+    target_id TEXT NOT NULL CHECK (target_id <> ''),
+    before JSONB,
+    after JSONB,
+    request_id TEXT,
+    db_user TEXT NOT NULL DEFAULT session_user,
+    txid BIGINT NOT NULL DEFAULT txid_current(),
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT clock_timestamp(),
+    CHECK (before IS NOT NULL OR after IS NOT NULL)
+);
+
+CREATE INDEX IF NOT EXISTS idx_admin_audit_log_target
+    ON admin_audit_log(target_type, target_id, id);
+CREATE INDEX IF NOT EXISTS idx_admin_audit_log_actor
+    ON admin_audit_log(actor_id, id);
+
+CREATE OR REPLACE FUNCTION forbid_admin_audit_log_mutation()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  RAISE EXCEPTION '% is append-only, % forbidden', TG_TABLE_NAME, TG_OP
+    USING ERRCODE = 'YB002', DETAIL = 'append_only_audit';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS admin_audit_log_no_update_delete ON admin_audit_log;
+CREATE TRIGGER admin_audit_log_no_update_delete
+    BEFORE UPDATE OR DELETE ON admin_audit_log
+    FOR EACH ROW EXECUTE FUNCTION forbid_admin_audit_log_mutation();
+ALTER TABLE admin_audit_log ENABLE ALWAYS TRIGGER admin_audit_log_no_update_delete;
+
+DROP TRIGGER IF EXISTS admin_audit_log_no_truncate ON admin_audit_log;
+CREATE TRIGGER admin_audit_log_no_truncate
+    BEFORE TRUNCATE ON admin_audit_log
+    FOR EACH STATEMENT EXECUTE FUNCTION forbid_admin_audit_log_mutation();
+ALTER TABLE admin_audit_log ENABLE ALWAYS TRIGGER admin_audit_log_no_truncate;
+
+COMMENT ON TABLE admin_audit_log IS
+'Append-only record of every admin write, written in the same transaction as the write by src/services/adminAudit.ts.';
+
+COMMIT;

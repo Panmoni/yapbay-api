@@ -91,6 +91,30 @@ The legacy migrations cannot replay from an empty database, so the check starts
 after the baseline instead. It cannot see a `schema.sql` change that has no
 migration; review catches that.
 
+### Bootstrapping a test database from schema.sql
+
+`scripts/test-db-bootstrap.sh` (used locally, by CI and by the nightly run)
+loads `schema.sql`, then `scripts/register-schema-migrations.js` records every
+migration up to `SCHEMA_SQL_SYNCED_THROUGH` as applied, then
+`scripts/migrate.js` runs the later ones. Without the middle step migrate.js
+finds the core tables beside an empty migrations table and stops with
+"ANOMALY DETECTED". The register script refuses any database that is not
+local or whose name does not end in `_test`.
+
+`schema.sql` holds the production schema as of the baseline (checked against
+a read-only production dump for PAN-525), not a replay of each migration. The
+legacy numbering was remapped (0032), so replaying 0000–0039 in file order
+undoes later fixes. Production, and so `schema.sql`, keeps the later state in
+these places:
+
+- `enforce_trade_deadlines()` allows RELEASED, COMPLETED and CANCELLED legs
+  past a deadline (0006), not the stricter 0014 body.
+- `divvi_referrals` is absent (dropped by 0003, created by 0027).
+- `contract_events` keeps its `update_contract_events_updated_at` trigger,
+  which a replayed 0012 (it recreates the table) would lose.
+- `disputes` has no `arbitrator_address`, so 0029's last statement does not
+  apply to it.
+
 ### Optional Down Migration (Rollback)
 
 To make a migration reversible, add a `-- DOWN` marker followed by the rollback SQL:

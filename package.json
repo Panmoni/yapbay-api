@@ -136,7 +136,7 @@
     "zod": "^4.6.7"
   },
   "engines": {
-    "node": ">=22.0.0"
+    "node": ">=22.15.0"
   },
   "//": {
     "pnpm.onlyBuiltDependencies": "Empty on purpose: no dependency needs its install script. bcrypt ships prebuilt binaries for glibc and musl; bufferutil and utf-8-validate are optional ws accelerators with a pure-JS fallback; protobufjs's postinstall is a version check; @scarf/scarf's is install telemetry. A new entry here is a reviewed decision.",

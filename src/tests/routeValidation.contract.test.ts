@@ -36,7 +36,7 @@ function routeBlocks(file: string): RouteBlock[] {
   const content = readFileSync(file, 'utf8');
   const starts = [...content.matchAll(ROUTE_START)];
   return starts.map((m, i) => ({
-    label: `${m[1].toUpperCase()} ${m[2]} (${relative(process.cwd(), file)})`,
+    label: `${m[1]?.toUpperCase()} ${m[2]} (${relative(process.cwd(), file)})`,
     source: content.slice(m.index, starts[i + 1]?.index ?? content.length),
   }));
 }

@@ -143,6 +143,9 @@ function toBigInt(v: unknown): bigint {
 export function decodeEscrowAccount(coder: BorshCoder, data: Buffer): OnchainEscrow {
   const raw = coder.accounts.decode('Escrow', data);
   const stateKey = Object.keys(raw.state)[0];
+  if (stateKey === undefined) {
+    throw new Error('Escrow account has no state variant');
+  }
   const state = (stateKey.charAt(0).toUpperCase() + stateKey.slice(1)) as OnchainEscrowState;
   return {
     escrowId: toBigInt(raw.escrow_id),
@@ -684,8 +687,7 @@ async function processBatch(
   const delaySec = cfg.delayHours * 3600;
 
   const missingBefore = summary.missing;
-  for (let i = 0; i < resolved.length; i++) {
-    const { c, escrowId, pda, tradeId } = resolved[i];
+  for (const [i, { c, escrowId, pda, tradeId }] of resolved.entries()) {
     const info = infos[i];
     const past = history.get(escrowId.toString());
     // Missing account: already cancelled, released or resolved on-chain.

@@ -184,9 +184,9 @@ describe('Solana auto-cancel: instruction building', () => {
     });
     const sellerAta = deriveAssociatedTokenAddress(e.seller, usdcMint);
     const cancel = ix.keys;
-    expect(cancel[1].pubkey.equals(e.seller)).to.equal(true);
-    expect(cancel[3].pubkey.equals(deriveEscrowTokenPda(programId, pda))).to.equal(true);
-    expect(cancel[4].pubkey.equals(sellerAta)).to.equal(true);
+    expect(cancel[1]?.pubkey.equals(e.seller)).to.equal(true);
+    expect(cancel[3]?.pubkey.equals(deriveEscrowTokenPda(programId, pda))).to.equal(true);
+    expect(cancel[4]?.pubkey.equals(sellerAta)).to.equal(true);
   });
 
   it('decodes a padded on-chain escrow account', async () => {
@@ -251,8 +251,11 @@ class StubConnection {
   async sendRawTransaction(raw: Buffer): Promise<string> {
     const tx = Transaction.from(raw);
     this.sent.push(tx);
-    const cancelIx = tx.instructions.at(-1)!;
-    this.accounts.delete(cancelIx.keys[2].pubkey.toBase58());
+    const escrowKey = tx.instructions.at(-1)?.keys[2];
+    if (!escrowKey) {
+      throw new Error('fake connection: cancel instruction has no escrow account key');
+    }
+    this.accounts.delete(escrowKey.pubkey.toBase58());
     const sig = utils.bytes.bs58.encode(tx.signature!);
     this.landed.add(sig);
     return sig;
@@ -382,10 +385,10 @@ describe('Solana auto-cancel: monitor run against the DB', () => {
     expect(first).to.include({ cancelled: 1, failed: 0 });
     expect(conn.sent).to.have.length(1);
     const sentTx = conn.sent[0];
-    expect(sentTx.signatures[0].publicKey.equals(arbitrator.publicKey)).to.equal(true);
-    expect(sentTx.verifySignatures()).to.equal(true);
-    const cancelIx = sentTx.instructions.at(-1)!;
-    expect(cancelIx.keys[2].pubkey.equals(expired.pda)).to.equal(true);
+    expect(sentTx?.signatures[0]?.publicKey.equals(arbitrator.publicKey)).to.equal(true);
+    expect(sentTx?.verifySignatures()).to.equal(true);
+    const cancelIx = sentTx?.instructions.at(-1);
+    expect(cancelIx?.keys[2]?.pubkey.equals(expired.pda)).to.equal(true);
 
     const { rows: attempts } = await pool.query(
       `SELECT status, transaction_hash, network_id FROM contract_auto_cancellations
@@ -501,7 +504,7 @@ describe('Solana auto-cancel: monitor run against the DB', () => {
     const summary = await run(conn);
     expect(summary).to.include({ cancelled: 1 });
     expect(conn.sent).to.have.length(1);
-    expect(conn.sent[0].instructions[0].keys[2].pubkey.equals(good.pda)).to.equal(true);
+    expect(conn.sent[0]?.instructions[0]?.keys[2]?.pubkey.equals(good.pda)).to.equal(true);
   });
 
   it('sends nothing while finalized cluster time lags behind the deadline', async () => {

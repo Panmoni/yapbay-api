@@ -42,7 +42,7 @@ describe('requestLogger (pino-http)', () => {
       .expect(201);
 
     expect(lines).to.have.length(1);
-    const entry = JSON.parse(lines[0]);
+    const entry = JSON.parse(lines[0] ?? '');
     expect(entry.req).to.deep.equal({ id: 'req-abc-123', method: 'POST', path: '/echo' });
     expect(entry.res).to.deep.equal({ statusCode: 201 });
     expect(lines[0]).to.not.include('query-secret');
@@ -76,7 +76,7 @@ describe('requestLogger (pino-http)', () => {
     expect(raw).to.not.include('remoteAddress');
     // Each key appears once even though customProps binds again on finish.
     expect(raw.match(/"body"/g)).to.have.length(1);
-    const entry = JSON.parse(lines[0]);
+    const entry = JSON.parse(lines[0] ?? '');
     expect(entry.req).to.not.have.property('headers');
     expect(entry.body.password).to.equal('***REDACTED***');
     expect(entry.body.privateKey).to.equal('***REDACTED***');
@@ -86,7 +86,7 @@ describe('requestLogger (pino-http)', () => {
   it('logs 5xx responses at error level', async () => {
     const { app, lines } = buildApp();
     await request(app).get('/boom').expect(503);
-    expect(JSON.parse(lines[0]).level).to.equal(50);
+    expect(JSON.parse(lines[0] ?? '').level).to.equal(50);
   });
 
   it('logs an aborted request at warn level, not info', async () => {
@@ -101,7 +101,7 @@ describe('requestLogger (pino-http)', () => {
     for (let i = 0; i < 50 && lines.length === 0; i++) {
       await new Promise((r) => setTimeout(r, 10));
     }
-    const entry = JSON.parse(lines[0]);
+    const entry = JSON.parse(lines[0] ?? '');
     expect(entry.msg).to.equal('request aborted');
     expect(entry.level).to.equal(40);
   });

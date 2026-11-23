@@ -33,7 +33,10 @@ function parseArgs(argv: string[]): { threshold: Severity; allowlistPath: string
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const value = argv[i + 1];
-    if ((arg === '--audit-level' || arg === '--allowlist') && value === undefined) {
+    if (arg !== '--audit-level' && arg !== '--allowlist') {
+      throw new Error(`unknown argument: ${arg}`);
+    }
+    if (value === undefined) {
       throw new Error(`missing value for ${arg}`);
     }
     if (arg === '--audit-level') {
@@ -41,13 +44,10 @@ function parseArgs(argv: string[]): { threshold: Severity; allowlistPath: string
         throw new Error(`--audit-level must be one of ${SEVERITIES.join(', ')}`);
       }
       threshold = value as Severity;
-      i++;
-    } else if (arg === '--allowlist') {
-      allowlistPath = path.resolve(value);
-      i++;
     } else {
-      throw new Error(`unknown argument: ${arg}`);
+      allowlistPath = path.resolve(value);
     }
+    i++;
   }
   return { threshold, allowlistPath };
 }

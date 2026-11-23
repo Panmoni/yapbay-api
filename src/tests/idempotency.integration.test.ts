@@ -92,8 +92,8 @@ describe('idempotency middleware (integration)', function integration() {
 
     const rows = await waitForStored(key);
     expect(rows).to.have.lengthOf(1);
-    expect(rows[0].response_status).to.equal(200);
-    expect(rows[0].user_sub).to.equal('user-a');
+    expect(rows[0]?.response_status).to.equal(200);
+    expect(rows[0]?.user_sub).to.equal('user-a');
   });
 
   it('replays the cached response on same key + same body', async () => {
@@ -404,7 +404,7 @@ describe('idempotency middleware (integration)', function integration() {
     g.release();
     const rows = await waitForStored(key);
     expect(rows).to.have.lengthOf(1);
-    expect(rows[0].response_status).to.equal(200);
+    expect(rows[0]?.response_status).to.equal(200);
 
     const retry = await request(app).post('/mutation').set('Idempotency-Key', key).send(body);
     expect(retry.headers['idempotent-replayed']).to.equal('true');
@@ -463,7 +463,7 @@ describe('idempotency middleware (integration)', function integration() {
     expect(state.executions).to.equal(1);
     const rows = await waitForStored(key);
     expect(rows).to.have.lengthOf(1);
-    expect(rows[0].response_status).to.equal(200);
+    expect(rows[0]?.response_status).to.equal(200);
   });
 
   it('passes through when no Idempotency-Key header is sent (permissive mode)', async () => {

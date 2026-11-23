@@ -73,7 +73,11 @@ export async function tryAcquireSessionLock(
     'SELECT pg_try_advisory_lock($1, $2) AS locked',
     [namespace, advisoryLockKey(key)],
   );
-  return rows[0].locked;
+  const row = rows[0];
+  if (!row) {
+    throw new Error('pg_try_advisory_lock returned no row');
+  }
+  return row.locked;
 }
 
 /** Release a session-scoped lock. Returns false when this session did not hold it. */
@@ -86,5 +90,9 @@ export async function releaseSessionLock(
     'SELECT pg_advisory_unlock($1, $2) AS unlocked',
     [namespace, advisoryLockKey(key)],
   );
-  return rows[0].unlocked;
+  const row = rows[0];
+  if (!row) {
+    throw new Error('pg_advisory_unlock returned no row');
+  }
+  return row.unlocked;
 }

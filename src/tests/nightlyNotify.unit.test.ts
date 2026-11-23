@@ -103,11 +103,11 @@ describe('nightly-notify', () => {
     await run(fake);
 
     expect(fake.issues).to.have.length(1);
-    expect(fake.issues[0].title).to.equal('[nightly] integration suite failing on main');
-    expect(fake.issues[0].labels).to.deep.equal(['nightly-failure']);
-    expect(fake.issues[0].body).to.contain('/actions/runs/42');
+    expect(fake.issues[0]?.title).to.equal('[nightly] integration suite failing on main');
+    expect(fake.issues[0]?.labels).to.deep.equal(['nightly-failure']);
+    expect(fake.issues[0]?.body).to.contain('/actions/runs/42');
     expect(fake.comments).to.have.length(2);
-    expect(fake.comments[0].body).to.contain('**integration** (failure)');
+    expect(fake.comments[0]?.body).to.contain('**integration** (failure)');
   });
 
   it('keeps one issue per suite, so a flaky suite does not bury another', async () => {
@@ -131,19 +131,23 @@ describe('nightly-notify', () => {
 
     fake.setJobs([job('integration', 'success')]);
     await run(fake);
-    expect(fake.issues[0].state).to.equal('closed');
+    expect(fake.issues[0]?.state).to.equal('closed');
 
     fake.setJobs([job('integration', 'failure')]);
     await run(fake);
     expect(fake.issues).to.have.length(2);
-    expect(fake.issues[1].state).to.equal('open');
+    expect(fake.issues[1]?.state).to.equal('open');
   });
 
   it('finds the open issue by its body marker even after a retitle', async () => {
     const fake = fakeGithub();
     fake.setJobs([job('integration', 'failure')]);
     await run(fake);
-    fake.issues[0].title = 'integration nightly broken (devnet RPC)';
+    const issue = fake.issues[0];
+    if (!issue) {
+      throw new Error('expected the first run to open an issue');
+    }
+    issue.title = 'integration nightly broken (devnet RPC)';
 
     await run(fake);
 
@@ -174,7 +178,7 @@ describe('nightly-notify', () => {
       '[nightly] full suite failing on main',
       '[nightly] integration suite failing on main',
     ]);
-    expect(fake.issues[0].body).to.contain('**full** (timed_out)');
+    expect(fake.issues[0]?.body).to.contain('**full** (timed_out)');
   });
 
   it('opens the issue when the label already exists (422 from createLabel)', async () => {

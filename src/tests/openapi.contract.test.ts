@@ -172,8 +172,8 @@ describe('OpenAPI contract', () => {
     expect(schemas.ErrorCode?.enum).to.deep.equal([...ERROR_CODES]);
     const errorProps = (
       schemas.ErrorResponse?.properties as Record<string, { properties: Record<string, unknown> }>
-    ).error.properties;
-    expect(errorProps.code).to.deep.equal({ $ref: '#/components/schemas/ErrorCode' });
+    ).error?.properties;
+    expect(errorProps?.code).to.deep.equal({ $ref: '#/components/schemas/ErrorCode' });
   });
 
   it('no source file sends a legacy `{ error: <string> }` body', () => {

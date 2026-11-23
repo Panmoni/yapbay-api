@@ -158,8 +158,8 @@ describe('audit-gate', () => {
       );
       expect(result.pass).to.equal(false);
       expect(result.blocking).to.have.length(1);
-      expect(result.blocking[0].severity).to.equal('high');
-      expect(result.blocking[0].module).to.equal('a, b');
+      expect(result.blocking[0]?.severity).to.equal('high');
+      expect(result.blocking[0]?.module).to.equal('a, b');
     });
 
     it('matches allowlist ids case-insensitively', () => {

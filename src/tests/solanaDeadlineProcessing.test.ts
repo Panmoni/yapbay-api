@@ -354,7 +354,11 @@ class StubConnection {
   async sendRawTransaction(raw: Buffer): Promise<string> {
     const tx = Transaction.from(raw);
     this.sent.push(tx);
-    this.accounts.delete(tx.instructions.at(-1)!.keys[2].pubkey.toBase58());
+    const escrowKey = tx.instructions.at(-1)?.keys[2];
+    if (!escrowKey) {
+      throw new Error('fake connection: cancel instruction has no escrow account key');
+    }
+    this.accounts.delete(escrowKey.pubkey.toBase58());
     const sig = utils.bytes.bs58.encode(tx.signature!);
     this.landed.add(sig);
     return sig;

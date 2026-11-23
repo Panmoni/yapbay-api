@@ -157,7 +157,11 @@ async function claimKey(
        RETURNING id`,
       [key, userSub, route, requestHash],
     );
-    return { kind: 'claimed', id: inserted.rows[0].id };
+    const claimed = inserted.rows[0];
+    if (!claimed) {
+      throw new Error('idempotency INSERT ... RETURNING returned no row');
+    }
+    return { kind: 'claimed', id: claimed.id };
   });
 }
 

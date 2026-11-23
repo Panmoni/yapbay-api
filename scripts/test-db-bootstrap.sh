@@ -31,19 +31,26 @@ for i in $(seq 1 30); do
   fi
 done
 
+# Refuse anything but a local *_test database before touching it. migrate.js
+# has no such check, and every path below ends in it.
+node -e 'require("./scripts/register-schema-migrations").assertLocalTestDb(process.argv[1])' \
+  "$TEST_DB_URL"
+
+psql_scalar() {
+  PGPASSWORD=yapbay psql "$TEST_DB_URL" -X -tA -v ON_ERROR_STOP=1 -c "$1"
+}
+
 # schema.sql only loads into an empty database, so pick the path from what the
 # database already holds: nothing (bootstrap it), a migrations table with
 # records (bootstrapped before: only run newer migrations), or anything else
 # (a partial or foreign schema: refuse rather than guess).
-public_tables=$(PGPASSWORD=yapbay psql "$TEST_DB_URL" -X -tA -v ON_ERROR_STOP=1 -c \
+public_tables=$(psql_scalar \
   "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public'")
 # Postgres resolves every table a query names before running it, so the count
 # needs its own query once the table is known to exist.
 recorded_migrations=0
-if [ "$(PGPASSWORD=yapbay psql "$TEST_DB_URL" -X -tA -v ON_ERROR_STOP=1 -c \
-  "SELECT to_regclass('public.migrations') IS NOT NULL")" = "t" ]; then
-  recorded_migrations=$(PGPASSWORD=yapbay psql "$TEST_DB_URL" -X -tA -v ON_ERROR_STOP=1 -c \
-    "SELECT COUNT(*) FROM public.migrations")
+if [ "$(psql_scalar "SELECT to_regclass('public.migrations') IS NOT NULL")" = "t" ]; then
+  recorded_migrations=$(psql_scalar "SELECT COUNT(*) FROM public.migrations")
 fi
 
 if [ "$public_tables" -eq 0 ]; then

@@ -69,4 +69,33 @@ describe('Route validation contract', () => {
       .map((b) => b.label);
     expect(missing, 'routes without validateResponse()').to.deep.equal([]);
   });
+
+  // Every admin write records an admin_audit_log entry in the same
+  // transaction (src/services/adminAudit.ts). Admin routes live under
+  // src/routes/admin/ (mounted behind requireAdmin) and src/routes/auth/admin.ts.
+  describe('admin audit', () => {
+    const ADMIN_FILE = /^(GET|POST|PUT|PATCH|DELETE) \S+ \(src\/routes\/(admin\/|auth\/admin\.ts)/;
+    // Admin writes that change no database row.
+    const EXEMPT = new Set([
+      'POST /login (src/routes/auth/admin.ts)', // checks credentials, signs a JWT
+    ]);
+    const adminWrites = blocks.filter(
+      (b) => ADMIN_FILE.test(b.label) && !b.label.startsWith('GET '),
+    );
+
+    it('every admin write route runs inside runAdminWrite()', () => {
+      const missing = adminWrites
+        .filter((b) => !(EXEMPT.has(b.label) || /\brunAdminWrite\(/.test(b.source)))
+        .map((b) => b.label);
+      expect(missing, 'admin write routes without runAdminWrite()').to.deep.equal([]);
+    });
+
+    it('every exemption names a route that still exists', () => {
+      const labels = new Set(adminWrites.map((b) => b.label));
+      expect(
+        [...EXEMPT].filter((l) => !labels.has(l)),
+        'stale exemptions',
+      ).to.deep.equal([]);
+    });
+  });
 });

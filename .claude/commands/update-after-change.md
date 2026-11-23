@@ -23,7 +23,7 @@ When you change code, update as needed:
 
 2. **Documentation**
    - For each touched area, update the relevant docs:
-     - `docs/` for deep dives (e.g. `docs/migrations.md`, `docs/api-ref.md`, `docs/transaction-api.md`).
+     - `docs/` for deep dives (e.g. `docs/migrations.md`, `docs/api-ref.md`).
    - If APIs changed: types, endpoint list, and `docs/api-ref.md`.
    - If env or config changed: update relevant docs.
 

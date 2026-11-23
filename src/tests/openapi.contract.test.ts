@@ -1,9 +1,10 @@
-// Contract test: every router handler in src/routes/ must have a matching
-// path registration in the OpenAPI spec. Keeps the human-facing API
-// reference (Swagger UI) honest without waiting for a QA sweep.
+// Contract tests: every router handler in src/routes/ must have a matching
+// path registration in the OpenAPI spec, and every OpenAPI operation must be
+// listed in docs/api-ref.md. Keeps Swagger UI and the written reference
+// honest without waiting for a QA sweep.
 //
-// Run via `pnpm test:property` — no DB needed, no network calls, pure AST
-// + source scan. Runs in ~300 ms.
+// Run via `pnpm test:contract` — no DB needed, no network calls, pure
+// source scan. Runs in ~300 ms.
 
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -188,5 +189,27 @@ describe('OpenAPI contract', () => {
       return legacy.test(src) || limiterBody.test(src);
     });
     expect(offenders, 'files with legacy error bodies').to.deep.equal([]);
+  });
+
+  // docs/api-ref.md is the human-readable reference. Its endpoint index lists
+  // each operation as "| METHOD | `/path` |" with Express-style `:param`s, so a
+  // registered operation missing from the doc fails here.
+  it('every OpenAPI operation is listed in docs/api-ref.md', () => {
+    const apiRef = readFileSync(join(__dirname, '..', '..', 'docs', 'api-ref.md'), 'utf8');
+    const missing: string[] = [];
+    for (const [path, methods] of Object.entries(doc.paths ?? {})) {
+      const expressPath = path.replace(/\{([a-zA-Z0-9_]+)\}/g, ':$1');
+      for (const method of Object.keys(methods as object)) {
+        const row = `| ${method.toUpperCase()} | \`${expressPath}\` |`;
+        if (!apiRef.includes(row)) {
+          missing.push(`${method.toUpperCase()} ${expressPath}`);
+        }
+      }
+    }
+    if (missing.length > 0) {
+      expect.fail(
+        `Operations missing from the docs/api-ref.md endpoint index (${missing.length}):\n  - ${missing.join('\n  - ')}`,
+      );
+    }
   });
 });

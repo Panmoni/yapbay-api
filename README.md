@@ -7,6 +7,7 @@ The primary repo for this project is at [https://github.com/Panmoni/yapbay](http
 ## Project Documentation
 
 For detailed project requirements and specifications, see [Project Requirements](docs/reqs.md).
+For every endpoint, see the [API Reference](docs/api-ref.md).
 
 ## Overview
 
@@ -101,51 +102,14 @@ For development:
 pnpm start:dev
 ```
 
-```
+## API Reference
 
-## API Endpoints
+**[docs/api-ref.md](docs/api-ref.md)** is the API reference. It lists every endpoint and
+covers authentication, network selection (`X-Network-Name`), idempotency keys, amount
+formats, errors, and the trade and transaction vocabularies.
 
-### Authentication
-
-All authenticated endpoints require a JWT token in the Authorization header:
-```
-
-Authorization: Bearer your-jwt-token
-
-````
-
-### Accounts
-
-- `POST /accounts` - Create a new account
-- `GET /accounts/me` - Get authenticated user's account
-- `GET /accounts/:id` - Get account by ID
-- `PUT /accounts/:id` - Update account
-
-### Offers
-
-- `POST /offers` - Create a new offer
-- `GET /offers` - List offers (with optional filters)
-- `GET /offers/:id` - Get offer details
-- `PUT /offers/:id` - Update an offer
-- `DELETE /offers/:id` - Delete an offer
-
-### Trades
-
-- `POST /trades` - Initiate a trade
-- `GET /trades` - List trades (with optional filters)
-- `GET /my/trades` - List authenticated user's trades
-- `GET /trades/:id` - Get trade details
-- `PUT /trades/:id` - Update trade info
-
-### Escrows
-
-- `POST /escrows/create` - Create a new escrow
-- `POST /escrows/fund` - Fund an escrow
-- `GET /escrows/:trade_id` - Get escrow details by trade ID
-- `GET /my/escrows` - Get authenticated user's escrows
-- `POST /escrows/release` - Release an escrow
-- `POST /escrows/cancel` - Cancel an escrow
-- `POST /escrows/dispute` - Open a dispute
+A running server also serves the machine-readable spec at `GET /openapi.json` and Swagger
+UI at `GET /api-docs`. `pnpm test:contract` fails when an endpoint is missing from either.
 
 ## Smart Contract Interaction
 
@@ -182,7 +146,7 @@ pnpm test:blockchain
 
 # Test blockchain connection
 pnpm test:connection
-````
+```
 
 ### Linting
 

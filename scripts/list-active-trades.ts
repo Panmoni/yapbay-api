@@ -74,11 +74,11 @@ function isUncancelable(trade: TradeDeadline): boolean {
       ].filter((d) => d.date != null) as Array<{ field: string; date: Date }>;
 
       const upcoming = deadlines.filter((d) => d.date > now);
-      if (!upcoming.length) {
-        return null;
-      }
       upcoming.sort((a, b) => a.date.getTime() - b.date.getTime());
       const next = upcoming[0];
+      if (!next) {
+        return null;
+      }
       const diff = next.date.getTime() - now.getTime();
       const uncancelable = isUncancelable(t);
       return {

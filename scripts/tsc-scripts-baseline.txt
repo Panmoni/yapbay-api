@@ -1,6 +1,3 @@
-scripts/list-active-trades.ts: error TS18048: 'next' is possibly 'undefined'.
-scripts/list-active-trades.ts: error TS18048: 'next' is possibly 'undefined'.
-scripts/list-active-trades.ts: error TS18048: 'next' is possibly 'undefined'.
 scripts/start-event-listener.ts: error TS2339: Property 'getListenerStatus' does not exist on type 'MultiNetworkEventListener'.
 scripts/test-transaction-endpoints.ts: error TS18046: 'error' is of type 'unknown'.
 scripts/test-transaction-endpoints.ts: error TS18046: 'error' is of type 'unknown'.

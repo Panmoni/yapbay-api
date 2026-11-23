@@ -31,6 +31,13 @@ if [ "$rc" -ne 0 ] && ! grep -qE 'error TS[0-9]+' "$raw"; then
   cat "$raw" >&2
   exit 1
 fi
+# tsc exits 1 or 2 when it reports diagnostics; anything else is a crash whose partial
+# output must not be compared against the baseline.
+if [ "$rc" -gt 2 ]; then
+  echo "check-scripts-types: tsc exited $rc (crash?):" >&2
+  cat "$raw" >&2
+  exit 1
+fi
 
 # Keep only error lines from scripts/, strip "(line,col)", sort for comm.
 grep -E '^scripts/.*: error TS[0-9]+' "$raw" |
@@ -39,9 +46,12 @@ grep -E '^scripts/.*: error TS[0-9]+' "$raw" |
 
 # Scripts import from src/, which must already pass tsconfig.json with the same flags.
 # An error outside scripts/ (or a file-less config error) is never baselined.
-if grep -E 'error TS[0-9]+' "$raw" | grep -vqE '^scripts/'; then
+# Captured into a variable, not tested with grep -q: under pipefail an early-exiting
+# grep -q can SIGPIPE the upstream grep and turn a match into a false condition.
+outside=$(grep -E 'error TS[0-9]+' "$raw" | grep -vE '^scripts/' || true)
+if [ -n "$outside" ]; then
   echo "check-scripts-types: tsc reported errors outside scripts/:" >&2
-  grep -E 'error TS[0-9]+' "$raw" | grep -vE '^scripts/' >&2
+  echo "$outside" >&2
   exit 1
 fi
 

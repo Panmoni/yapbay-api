@@ -38,6 +38,44 @@ checksum. The set is frozen: CI rejects any `NNNN-` file numbered above `0039`.
 2. **Use parameterized values** — never interpolate user data into SQL strings
 3. **Test migrations** on a development database before applying to production
 4. **Do NOT self-register** in the `migrations` table — the runner handles tracking
+5. **Update `schema.sql`** in the same change, so it matches the migrated schema
+6. **Acknowledge breaking changes** — see below
+
+## CI schema checks
+
+`pnpm check:schema` runs both checks locally. The drift check needs the
+`docker-compose.test.yml` Postgres (or any local server in `SCHEMA_DRIFT_DB_URL`).
+
+### Breaking-change check (`pnpm check:breaking-migrations`)
+
+During a rolling deploy the old container keeps serving while the new one
+migrates. The check fails when a timestamped migration contains `DROP COLUMN`,
+`DROP TABLE`, `RENAME`, or `ALTER COLUMN … TYPE` (any type change: a static
+scan cannot tell widening from narrowing) above its `-- DOWN` marker. Comments
+and quoted text do not count. If the change is safe, say why in the file:
+
+```sql
+-- breaking-change-ack: no released code reads accounts.legacy_flag since v1.4
+ALTER TABLE accounts DROP COLUMN IF EXISTS legacy_flag;
+```
+
+Otherwise split it: add the new shape now, and drop the old one in a later
+release, once no running container reads it.
+
+### schema.sql drift check (`pnpm check:schema-drift`)
+
+The check loads `schema.sql` into one empty database, and `schema.sql` plus
+every migration after `SCHEMA_SQL_SYNCED_THROUGH` (in
+`scripts/lib/schemaDrift.js`) into a second one. It diffs the two schema-only
+dumps; column order inside a table does not count. It fails when:
+
+- a migration's change is missing from `schema.sql` (the diff shows it), or
+- a migration does not re-apply cleanly on top of `schema.sql` (not idempotent,
+  or it depends on something `schema.sql` lacks).
+
+The legacy migrations cannot replay from an empty database, so the check starts
+after the baseline instead. It cannot see a `schema.sql` change that has no
+migration; review catches that.
 
 ### Optional Down Migration (Rollback)
 

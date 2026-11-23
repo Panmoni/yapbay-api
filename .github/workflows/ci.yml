@@ -51,6 +51,13 @@ jobs:
       - name: Migration name check
         run: pnpm run check:migrations
 
+      # Fails when a timestamped migration drops a column or table, renames
+      # something or changes a column type without a
+      # `-- breaking-change-ack: <reason>` comment: the old container still
+      # serves during a rolling deploy.
+      - name: Breaking migration check
+        run: pnpm run check:breaking-migrations
+
       # Commit message lint on PRs: every commit in the PR range must match
       # Conventional Commits. Skipped on push-to-main since history there is
       # already protected by PR gate.
@@ -190,6 +197,39 @@ jobs:
         env:
           BASE_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || 'origin/main' }}
         run: pnpm check:changed-coverage --base "$BASE_REF"
+
+  # schema.sql drift. Loads schema.sql into one empty database, schema.sql
+  # plus every migration after the baseline in scripts/lib/schemaDrift.js into
+  # another, and diffs the normalized schema-only dumps. Required.
+  schema-drift:
+    needs: changes
+    if: needs.changes.outputs.heavy == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: yapbay
+          POSTGRES_PASSWORD: yapbay
+          POSTGRES_DB: yapbay_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U yapbay"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      SCHEMA_DRIFT_DB_URL: postgres://yapbay:yapbay@localhost:5432/yapbay_test
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      # The check only needs Node and the Postgres client, no dependencies.
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: 22
+      - name: schema.sql drift check
+        run: node scripts/check-schema-drift.js
 
   # Legacy Solana-dependent mocha suite. Advisory-only for now — many tests
   # need live devnet access and are flaky in CI. Keep visible so we know

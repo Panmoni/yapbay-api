@@ -11,6 +11,7 @@ lint-and-typecheck
 tests-fast
 changes
 tests-integration
+schema-drift
 repo-guards
 Semgrep SAST
 gitleaks secret scan

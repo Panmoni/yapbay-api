@@ -1,0 +1,188 @@
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { expect } from 'chai';
+
+const repoRoot = path.resolve(__dirname, '../..');
+// Plain CommonJS scripts outside tsconfig's src/.
+const breaking = require(path.join(repoRoot, 'scripts/lib/breakingMigrations.js'));
+const drift = require(path.join(repoRoot, 'scripts/lib/schemaDrift.js'));
+const checkScript = path.join(repoRoot, 'scripts/check-breaking-migrations.js');
+const fixtures = path.join(__dirname, 'fixtures/breaking-migrations');
+
+function runCheckOn(fixture: string) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yapbay-breaking-'));
+  try {
+    fs.copyFileSync(path.join(fixtures, fixture), path.join(dir, fixture));
+    return spawnSync('node', [checkScript, dir], { encoding: 'utf8' });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+describe('breaking-change check', () => {
+  describe('fixtures through the CI script', () => {
+    const failing: [string, string][] = [
+      ['20260101-000001-drop-column.sql', 'DROP COLUMN'],
+      ['20260101-000002-drop-table.sql', 'DROP TABLE'],
+      ['20260101-000003-rename-column.sql', 'RENAME'],
+      ['20260101-000004-narrow-type.sql', 'column type change'],
+    ];
+    for (const [fixture, kind] of failing) {
+      it(`fails on ${fixture}`, () => {
+        const r = runCheckOn(fixture);
+        expect(r.status).to.equal(1);
+        expect(r.stderr).to.contain(`unacknowledged breaking change in ${fixture}`);
+        expect(r.stderr).to.contain(kind);
+      });
+    }
+
+    it('passes a breaking change that carries the acknowledgement marker', () => {
+      const r = runCheckOn('20260101-000005-acknowledged-drop.sql');
+      expect(r.status).to.equal(0);
+      expect(r.stdout).to.contain('acknowledged breaking change');
+    });
+
+    it('passes an additive migration that only mentions breaking words in comments, strings and DOWN', () => {
+      const r = runCheckOn('20260101-000006-safe-additive.sql');
+      expect(r.status, r.stderr).to.equal(0);
+      expect(r.stdout).to.not.contain('acknowledged');
+    });
+
+    it('ignores legacy NNNN- files', () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yapbay-breaking-'));
+      try {
+        fs.writeFileSync(path.join(dir, '0003-2025-01-01-drop.sql'), 'DROP TABLE x;\n');
+        const r = spawnSync('node', [checkScript, dir], { encoding: 'utf8' });
+        expect(r.status).to.equal(0);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('passes every real migration in the repo', () => {
+      const r = spawnSync('node', [checkScript, path.join(repoRoot, 'migrations')], {
+        encoding: 'utf8',
+      });
+      expect(r.status, r.stderr).to.equal(0);
+    });
+  });
+
+  describe('findBreakingChanges', () => {
+    it('reports the line of each statement', () => {
+      const sql = 'SELECT 1;\nALTER TABLE a\n  DROP COLUMN b;\nALTER TABLE a RENAME TO c;\n';
+      expect(breaking.findBreakingChanges(sql)).to.deep.equal([
+        { kind: 'DROP COLUMN', line: 3 },
+        { kind: 'RENAME', line: 4 },
+      ]);
+    });
+
+    it('matches across line breaks and any case', () => {
+      expect(breaking.findBreakingChanges('drop\n  table t;')).to.have.length(1);
+      expect(
+        breaking.findBreakingChanges('alter table t alter column "my col" type text;'),
+      ).to.have.length(1);
+    });
+
+    it('ignores quoted identifiers and strings that contain the words', () => {
+      expect(breaking.findBreakingChanges('SELECT "rename", \'drop table\' FROM t;')).to.deep.equal(
+        [],
+      );
+      expect(breaking.findBreakingChanges("SELECT 'it''s DROP TABLE';")).to.deep.equal([]);
+    });
+
+    it('still flags a DROP inside a dollar-quoted body, which runs', () => {
+      const sql = 'DO $$ BEGIN EXECUTE 1; DROP TABLE t; END $$;';
+      expect(breaking.findBreakingChanges(sql)).to.have.length(1);
+    });
+  });
+
+  describe('hasAck', () => {
+    it('needs a reason after the marker', () => {
+      expect(breaking.hasAck('-- breaking-change-ack: old code never reads it\n')).to.equal(true);
+      expect(breaking.hasAck('-- breaking-change-ack:\n')).to.equal(false);
+      expect(breaking.hasAck('SELECT 1; -- breaking-change-ack: trailing\n')).to.equal(false);
+    });
+  });
+});
+
+describe('schema drift helpers', () => {
+  describe('normalizeDump', () => {
+    it('drops comments, settings, restrict keys and blank lines', () => {
+      const dump = [
+        '\\restrict abc123',
+        '-- Dumped by pg_dump',
+        "SET client_encoding = 'UTF8';",
+        "SELECT pg_catalog.set_config('search_path', '', false);",
+        '',
+        'CREATE INDEX i ON public.t USING btree (a);   ',
+        '\\unrestrict abc123',
+      ].join('\n');
+      expect(drift.normalizeDump(dump)).to.equal('CREATE INDEX i ON public.t USING btree (a);\n');
+    });
+
+    it('treats column order inside CREATE TABLE as irrelevant', () => {
+      const a = 'CREATE TABLE public.t (\n    id integer NOT NULL,\n    b text\n);\n';
+      const b = 'CREATE TABLE public.t (\n    b text,\n    id integer NOT NULL\n);\n';
+      expect(drift.normalizeDump(a)).to.equal(drift.normalizeDump(b));
+    });
+
+    it('still sees a changed column', () => {
+      const a = 'CREATE TABLE public.t (\n    b text\n);\n';
+      const b = 'CREATE TABLE public.t (\n    b varchar(5)\n);\n';
+      expect(drift.normalizeDump(a)).to.not.equal(drift.normalizeDump(b));
+    });
+  });
+
+  describe('migrationsAfterBaseline', () => {
+    const files = [
+      '0001-2025-01-01-a.sql',
+      '20261122-182320-base.sql',
+      '20261201-000000-later.sql',
+      '20261125-000000-next.sql',
+    ];
+
+    it('returns only files after the baseline, in run order', () => {
+      expect(drift.migrationsAfterBaseline(files, '20261122-182320-base.sql')).to.deep.equal([
+        '20261125-000000-next.sql',
+        '20261201-000000-later.sql',
+      ]);
+    });
+
+    it('fails closed when the baseline file is missing', () => {
+      expect(() => drift.migrationsAfterBaseline(files, '20260101-000000-gone.sql')).to.throw(
+        /not found/,
+      );
+    });
+
+    it('points at a migration that exists in the repo', () => {
+      const real = fs.readdirSync(path.join(repoRoot, 'migrations'));
+      expect(real).to.include(drift.SCHEMA_SQL_SYNCED_THROUGH);
+    });
+  });
+
+  describe('assertLocalUrl', () => {
+    it('accepts local hosts', () => {
+      for (const u of [
+        'postgres://u:p@localhost:5432/x_test',
+        'postgres://u:p@127.0.0.1:55432/x_test',
+        'postgres://u:p@[::1]:5432/x_test',
+      ]) {
+        expect(() => drift.assertLocalUrl(u)).to.not.throw();
+      }
+    });
+
+    it('refuses any other host', () => {
+      expect(() => drift.assertLocalUrl('postgres://u:p@db.example.com:5432/yapbay')).to.throw(
+        /non-local/,
+      );
+    });
+  });
+
+  it('databaseUrl swaps only the database name', () => {
+    expect(drift.databaseUrl('postgres://u:p@127.0.0.1:55432/yapbay_test', 'other_test')).to.equal(
+      'postgres://u:p@127.0.0.1:55432/other_test',
+    );
+  });
+});

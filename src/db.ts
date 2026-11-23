@@ -73,27 +73,31 @@ export async function withTransaction<T>(callback: (client: PoolClient) => Promi
 // up the full DB pool.
 export { decimalMath } from './utils/decimalMath';
 
-// Any of these words anywhere in the statement makes it a possible write. False
-// positives (a column or literal containing one) only cost a retry, so the
-// check errs towards "write".
+const MAX_ATTEMPTS = 3;
+
+// Any of these words anywhere in the statement, comments and string literals
+// included, makes it a possible write. False positives (a column, literal or
+// comment containing one) only cost a retry, so the check errs towards "write".
+// The function names cover the built-ins that change state from inside a
+// SELECT.
 const WRITE_KEYWORDS =
-  /\b(insert|update|delete|merge|upsert|into|truncate|create|drop|alter|grant|revoke|call|copy|do|lock|vacuum|refresh|notify)\b/i;
+  /\b(insert|update|delete|merge|upsert|into|truncate|create|drop|alter|grant|revoke|call|copy|do|lock|vacuum|refresh|notify|listen|unlisten|nextval|setval|set_config|pg_notify)\b/i;
+
+// Leading whitespace and comments, stripped only to find the first keyword.
+const LEADING_TRIVIA = /^(\s+|--[^\n]*|\/\*[\s\S]*?\*\/)*/;
 
 /**
  * True when re-sending `text` after a connection reset cannot change data:
- * a plain SELECT, or a WITH … SELECT with no data-modifying clause. A reset
- * after Postgres commits but before the reply arrives would otherwise replay
- * a write.
+ * a SELECT, or a WITH … SELECT, containing no write keyword. A reset after
+ * Postgres commits but before the reply arrives would otherwise replay a
+ * write. A SELECT that calls a user-defined function with side effects is
+ * not detected: pass such a statement through `withTransaction` instead.
  */
 export function isReplaySafeRead(text: string): boolean {
-  const stripped = text
-    .replace(/--[^\n]*/g, ' ')
-    .replace(/\/\*[\s\S]*?\*\//g, ' ')
-    .trim();
-  if (!/^(select|with)\b/i.test(stripped)) {
+  if (!/^(select|with)\b/i.test(text.replace(LEADING_TRIVIA, ''))) {
     return false;
   }
-  return !WRITE_KEYWORDS.test(stripped);
+  return !WRITE_KEYWORDS.test(text);
 }
 
 export interface QueryOptions {
@@ -108,7 +112,7 @@ export interface QueryOptions {
 export async function query(text: string, params?: unknown[], options: QueryOptions = {}) {
   // Writes get one attempt: after a reset we cannot know whether Postgres
   // committed, and a replay can duplicate a row or hit 23505 on its own insert.
-  let retries = options.idempotent || isReplaySafeRead(text) ? 3 : 1;
+  let retries = options.idempotent || isReplaySafeRead(text) ? MAX_ATTEMPTS : 1;
   let lastError: Error | unknown = null;
 
   while (retries > 0) {
@@ -134,7 +138,7 @@ export async function query(text: string, params?: unknown[], options: QueryOpti
       if (retries > 0) {
         console.log(`[DB] Transient error, retrying... (${retries} attempts left)`);
         // Wait a bit before retrying (exponential backoff)
-        await new Promise((resolve) => setTimeout(resolve, (3 - retries) * 200));
+        await new Promise((resolve) => setTimeout(resolve, (MAX_ATTEMPTS - retries) * 200));
       }
     } finally {
       client.release();

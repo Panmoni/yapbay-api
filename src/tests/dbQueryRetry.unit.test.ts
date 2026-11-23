@@ -1,5 +1,12 @@
 import { expect } from 'chai';
-import pool, { isReplaySafeRead, query } from '../db';
+
+// src/db validates env on load and exits when a required var is missing. The
+// tests-fast CI job sets none, so give it placeholders before loading db. No
+// test opens a real connection: each one replaces pool.connect first.
+process.env.POSTGRES_URL ??= 'postgres://yapbay:yapbay@localhost:5432/x_test';
+process.env.JWT_SECRET ??= 'unit-test-placeholder';
+const db: typeof import('../db') = require('../db');
+const { default: pool, isReplaySafeRead, query } = db;
 
 // A fake connection whose query always fails as if the socket reset after the
 // statement went out (pg >= 8.23 tags this with code ECONNRESET). Counts how
@@ -71,5 +78,10 @@ describe('isReplaySafeRead', () => {
     expect(isReplaySafeRead('SELECT * INTO backup FROM offers')).to.equal(false);
     expect(isReplaySafeRead('SELECT * FROM escrows WHERE id = 1 FOR UPDATE')).to.equal(false);
     expect(isReplaySafeRead('/* SELECT */ INSERT INTO t VALUES (1)')).to.equal(false);
+    // A comment marker inside a string literal must not hide a later write.
+    expect(isReplaySafeRead("SELECT '--'; DELETE FROM offers")).to.equal(false);
+    expect(isReplaySafeRead("SELECT '/*'; DELETE FROM offers")).to.equal(false);
+    expect(isReplaySafeRead("SELECT nextval('offers_id_seq')")).to.equal(false);
+    expect(isReplaySafeRead("SELECT set_config('x', 'y', false)")).to.equal(false);
   });
 });

@@ -26,7 +26,11 @@ import {
 import type { Request, Response } from 'express';
 import swaggerUi from 'swagger-ui-express';
 import { z } from 'zod';
-import { healthLiveResponseSchema, healthReadyResponseSchema } from './schemas/health';
+import {
+  healthLiveResponseSchema,
+  healthReadyResponseSchema,
+  healthResponseSchema,
+} from './schemas/health';
 
 extendZodWithOpenApi(z);
 
@@ -59,6 +63,11 @@ const bearerAuth = openApiRegistry.registerComponent('securitySchemes', 'bearerA
 // Health bodies reuse the runtime schemas, so the spec cannot drift from what
 // validateResponse() enforces. They are built before extendZodWithOpenApi()
 // runs, so they carry no .openapi() method: describe() sets the description.
+const HealthResponse = openApiRegistry.register(
+  'HealthResponse',
+  healthResponseSchema.describe('Full health report.'),
+);
+
 const HealthLiveResponse = openApiRegistry.register(
   'HealthLiveResponse',
   healthLiveResponseSchema.describe('Liveness probe response.'),
@@ -70,6 +79,21 @@ const HealthReadyResponse = openApiRegistry.register(
 );
 
 // ── Paths ────────────────────────────────────────────────────────────
+
+openApiRegistry.registerPath({
+  method: 'get',
+  path: '/health',
+  summary: 'Full health report',
+  description:
+    'Database connectivity and table counts, active networks and their RPC status, event listener state, and API version. Expensive: use /health/live or /health/ready for probes.',
+  tags: ['Health'],
+  responses: {
+    200: {
+      description: 'Health report',
+      content: { 'application/json': { schema: HealthResponse } },
+    },
+  },
+});
 
 openApiRegistry.registerPath({
   method: 'get',

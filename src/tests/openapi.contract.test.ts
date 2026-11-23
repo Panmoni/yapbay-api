@@ -30,10 +30,11 @@ function walkSrc(dir: string, acc: string[] = []): string[] {
   return acc;
 }
 
-// Route files we don't expect to see in OpenAPI:
-// - index.ts files just mount sub-routers; they don't define handlers
-// - middleware.ts / businessValidation.ts aren't handlers
-const SKIP_FILENAMES = new Set(['index.ts', 'middleware.ts', 'businessValidation.ts']);
+// Route files we don't expect to see in OpenAPI: middleware.ts /
+// businessValidation.ts aren't handlers. index.ts files are scanned: most
+// only mount sub-routers and yield no routes, but health/index.ts defines
+// handlers.
+const SKIP_FILENAMES = new Set(['middleware.ts', 'businessValidation.ts']);
 
 // Paths handled by the existing authRouter `/admin/*` prefix but declared
 // as bare `/login` inside the router (mounted at `/admin` in auth/index).

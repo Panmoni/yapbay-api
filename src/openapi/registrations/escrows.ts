@@ -10,21 +10,33 @@ import {
   escrowRecordResponseSchema,
   escrowSequentialInfoResponseSchema,
   escrowStoredBalanceResponseSchema,
+  evmEscrowRecordSchema,
   listMyEscrowsQuerySchema,
   listMyEscrowsResponseSchema,
   onchainEscrowIdParamsSchema,
+  solanaEscrowRecordSchema,
 } from '../../schemas/escrows';
 import { ErrorResponse } from './shared';
 
-// Record requests accept one of two shapes (EVM/Solana) — register a
-// permissive surrogate for now and tighten later once EVM re-enables.
-const escrowRecordRequest = z.object({
-  transaction_hash: z.string().optional(),
-  signature: z.string().optional(),
-  onchain_escrow_id: z.string(),
-  metadata: z.unknown().optional(),
-});
-const EscrowRecordRequest = openApiRegistry.register('EscrowRecordRequest', escrowRecordRequest);
+// The server picks the body schema by the network family in
+// `x-network-name` (escrowRecordSchemaFor); the spec documents both.
+// describe() returns a fresh schema that carries .openapi() even if the
+// runtime schema was built before extendZodWithOpenApi() ran.
+const EvmEscrowRecordRequest = openApiRegistry.register(
+  'EvmEscrowRecordRequest',
+  evmEscrowRecordSchema.describe('Escrow record body on an EVM network.'),
+);
+const SolanaEscrowRecordRequest = openApiRegistry.register(
+  'SolanaEscrowRecordRequest',
+  solanaEscrowRecordSchema.describe('Escrow record body on a Solana network.'),
+);
+const EscrowRecordRequest = openApiRegistry.register(
+  'EscrowRecordRequest',
+  z.union([EvmEscrowRecordRequest, SolanaEscrowRecordRequest]).openapi({
+    description:
+      'EVM body on an EVM network, Solana body on a Solana network, chosen by `x-network-name`.',
+  }),
+);
 const EscrowRecordResponse = openApiRegistry.register(
   'EscrowRecordResponse',
   escrowRecordResponseSchema,

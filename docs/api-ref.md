@@ -504,9 +504,6 @@ EVM (Celo):
 `amount` is capped at `100.000000`. Returns
 `201 { success, escrowId, escrowDbId, txHash, blockExplorerUrl, networkFamily }`.
 
-> The OpenAPI document registers a permissive placeholder for this body. The shapes above
-> are what the server validates (`src/schemas/escrows.ts`).
-
 ### `GET /escrows/my`
 
 The caller's escrows on the selected network, with `limit`/`offset`. Each row carries

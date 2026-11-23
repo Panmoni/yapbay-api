@@ -35,6 +35,7 @@
     "check:breaking-migrations": "node scripts/check-breaking-migrations.js",
     "check:schema-drift": "node scripts/check-schema-drift.js",
     "check:schema": "node scripts/check-breaking-migrations.js && node scripts/check-schema-drift.js",
+    "check:pre-migration-audit": "ts-node scripts/db/pre-migration-audit.ts",
     "audit:gate": "ts-node scripts/security/audit-gate.ts",
     "hooks:install": "bash scripts/install-hooks.sh",
     "format": "biome format .",

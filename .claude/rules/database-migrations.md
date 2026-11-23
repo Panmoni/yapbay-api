@@ -56,3 +56,5 @@ write the exact diff in your summary and ask George to apply it.
   whatever `POSTGRES_URL` resolves to (shell first, then `.env.local`, then `.env`) — so check the target is a
   `*_test` database before running it.
 - **Check names before committing:** `pnpm check:migrations`.
+- **Audit before committing:** `pnpm check:pre-migration-audit` (the `pre-migration-audit`
+  skill explains each finding).

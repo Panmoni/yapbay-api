@@ -67,6 +67,7 @@ test or script at a production database. Details: `src/tests/TESTING.md`.
 ```bash
 pnpm migration:new <words>      # new UTC-timestamped migration file
 pnpm check:migrations           # validates every migration filename
+pnpm check:pre-migration-audit  # audits migrations added since main before they run
 pnpm migrate:status             # pending vs applied
 pnpm migrate:dry-run            # what would run
 pnpm migrate                    # apply pending migrations to the database in POSTGRES_URL
@@ -87,6 +88,9 @@ property, contract, integration and full mocha suites.
 - `.claude/rules/intent.md` — what wins when values conflict (correctness over speed).
 - `.claude/rules/database-migrations.md` — `migrations/**`, `schema.sql`.
 - `.claude/rules/api-patterns.md` — `src/routes/**`, `src/schemas/**`, `src/middleware/**`.
+- `.claude/skills/` — step-by-step skills for routine work: `generate-migration`,
+  `pre-migration-audit`, `check-schema-sync`, `add-endpoint`, `sync-openapi`,
+  `diagnose-test-failure`. Each ends with its proof commands from `.claude/dod.md`.
 - `.claude/hooks/` — guardrails described in `README.md` § "Claude Code Hooks". `schema.sql`,
   `.env*` and existing migrations are blocked from agent edits.
 - Pushing `main` deploys production (`.github/workflows/deploy.yml`). Never push `main`,

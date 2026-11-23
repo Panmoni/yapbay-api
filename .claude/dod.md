@@ -33,6 +33,7 @@ Run against the local `docker-compose.test.yml` Postgres (`yapbay_test`), set up
 | Done when | Proof |
 |---|---|
 | Every migration filename is valid and unique | `pnpm check:migrations` |
+| No destructive statement, unindexed foreign key, long lock on a large table or missing `schema.sql` change goes unacknowledged | `pnpm check:pre-migration-audit` |
 | The migration applies cleanly to a fresh test DB, twice | `scripts/test-db-bootstrap.sh`, run two times |
 | `schema.sql` carries the same change | `git diff main -- schema.sql` shows it (George applies it; see `.claude/rules/database-migrations.md`) |
 

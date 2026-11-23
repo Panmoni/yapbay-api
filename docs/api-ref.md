@@ -253,6 +253,11 @@ version. When a valid JWT is present it also includes the caller's wallet addres
 real work on every call, so use it for humans and dashboards, not probes. Optional
 `X-Network-Name`.
 
+The endpoint is public, so it withholds internal detail. Networks carry no `rpcUrl` or
+`wsUrl`. A failed RPC check sets `error` to the fixed string `"RPC check failed"`; the
+provider's own message goes only to the server log. `database.counts` keeps its five keys,
+each `null`, so existing clients that read them do not break.
+
 ### `GET /health/live`
 
 Liveness probe. `200 { "status": "ok", "timestamp": "..." }` while the process is up; no

@@ -85,7 +85,7 @@ openApiRegistry.registerPath({
   path: '/health',
   summary: 'Full health report',
   description:
-    'Database connectivity and table counts, active networks and their RPC status, event listener state, and API version. Expensive: use /health/live or /health/ready for probes. A bearer JWT is optional; when present, `userWallet` carries its wallet.',
+    'Database connectivity, active networks and their RPC status, event listener state, and API version. Public, so it carries no RPC URL, raw upstream error text or table count: a failed RPC check reads "RPC check failed", and each `database.counts` key is null. Expensive: use /health/live or /health/ready for probes. A bearer JWT is optional; when present, `userWallet` carries its wallet.',
   tags: ['Health'],
   security: [{}, { bearerAuth: [] }],
   request: {

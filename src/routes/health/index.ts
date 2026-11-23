@@ -8,6 +8,7 @@ import { handler } from '../../middleware/typedHandler';
 import { validate } from '../../middleware/validate';
 import { validateResponse } from '../../middleware/validateResponse';
 import {
+  HEALTH_RPC_CHECK_FAILED,
   healthLiveResponseSchema,
   healthReadyResponseSchema,
   healthRequestSchemas,
@@ -65,9 +66,9 @@ router.get(
         walletAddress = undefined;
       }
       let dbOk = false;
-      interface NetworkStatus extends NetworkConfig {
+      interface NetworkStatus extends Omit<NetworkConfig, 'rpcUrl' | 'wsUrl'> {
         blockExplorerUrl?: string;
-        error: string | null;
+        error: typeof HEALTH_RPC_CHECK_FAILED | null;
         providerChainId?: number;
         providerName?: string;
         status: string;
@@ -75,40 +76,9 @@ router.get(
       }
       const networksStatus: NetworkStatus[] = [];
 
-      // Check database connectivity and get counts
-      let dbCounts = {
-        accounts: 0,
-        escrows: 0,
-        offers: 0,
-        trades: 0,
-        transactions: 0,
-      };
-
       try {
         await query('SELECT 1');
         dbOk = true;
-
-        // Get database counts
-        try {
-          const [accountsResult, escrowsResult, offersResult, tradesResult, transactionsResult] =
-            await Promise.all([
-              query('SELECT COUNT(*) as count FROM accounts'),
-              query('SELECT COUNT(*) as count FROM escrows'),
-              query('SELECT COUNT(*) as count FROM offers'),
-              query('SELECT COUNT(*) as count FROM trades'),
-              query('SELECT COUNT(*) as count FROM transactions'),
-            ]);
-
-          dbCounts = {
-            accounts: Number.parseInt(accountsResult[0].count, 10),
-            escrows: Number.parseInt(escrowsResult[0].count, 10),
-            offers: Number.parseInt(offersResult[0].count, 10),
-            trades: Number.parseInt(tradesResult[0].count, 10),
-            transactions: Number.parseInt(transactionsResult[0].count, 10),
-          };
-        } catch (countErr) {
-          logError('Health check DB count queries failed', countErr as Error);
-        }
       } catch (dbErr) {
         logError('Health check DB query failed', dbErr as Error);
       }
@@ -119,8 +89,21 @@ router.get(
         const activeNetworks = allNetworks.filter((network) => network.isActive);
 
         for (const network of activeNetworks) {
+          // Copy the public fields by name. A spread would carry rpcUrl and
+          // wsUrl, and any field later added to NetworkConfig, to the public.
           const networkStatus: NetworkStatus = {
-            ...network,
+            arbitratorAddress: network.arbitratorAddress,
+            chainId: network.chainId,
+            contractAddress: network.contractAddress,
+            createdAt: network.createdAt,
+            id: network.id,
+            isActive: network.isActive,
+            isTestnet: network.isTestnet,
+            name: network.name,
+            networkFamily: network.networkFamily,
+            programId: network.programId,
+            updatedAt: network.updatedAt,
+            usdcMint: network.usdcMint,
             status: 'Unknown',
             error: null,
           };
@@ -145,7 +128,8 @@ router.get(
             }
           } catch (networkErr) {
             networkStatus.status = 'Error';
-            networkStatus.error = (networkErr as Error).message;
+            // The raw message can echo the RPC URL: log it, never send it.
+            networkStatus.error = HEALTH_RPC_CHECK_FAILED;
             logError(`Health check failed for network ${network.name}`, networkErr as Error);
           }
 
@@ -172,15 +156,8 @@ router.get(
         networks: networksStatus,
         database: {
           status: dbOk ? 'Connected' : 'Error',
-          counts: dbCounts,
-          summary: {
-            totalRecords: Object.values(dbCounts).reduce((sum, count) => sum + count, 0),
-            accounts: dbCounts.accounts,
-            escrows: dbCounts.escrows,
-            offers: dbCounts.offers,
-            trades: dbCounts.trades,
-            transactions: dbCounts.transactions,
-          },
+          // Withheld from this public endpoint; see dbCountsSchema.
+          counts: { accounts: null, escrows: null, offers: null, trades: null, transactions: null },
         },
         summary: {
           totalNetworks: networksStatus.length,

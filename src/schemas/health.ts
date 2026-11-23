@@ -7,7 +7,8 @@
  *   - Date fields (createdAt, updatedAt on networks) are accepted as
  *     Date | string because validation runs BEFORE Express's JSON
  *     serialization, when Date objects are still raw.
- *   - Network status spreads `NetworkConfig` and adds health-specific extras.
+ *   - The endpoint is public: no RPC URL, raw upstream error text or table
+ *     count may appear in it. The strict schema enforces that at runtime.
  *   - The response is `z.strictObject()` — drift detected at runtime.
  */
 
@@ -26,18 +27,26 @@ export const healthRequestSchemas = {
 } as const;
 
 /**
- * Network status as returned by the health endpoint.
+ * The only error text `/health` may return for a network. The endpoint is
+ * public, and a provider error can echo the RPC URL and any key inside it, so
+ * the raw message is logged server-side and never sent.
+ */
+export const HEALTH_RPC_CHECK_FAILED = 'RPC check failed';
+
+/**
+ * Network status as returned by the public health endpoint.
  *
- * Spreads `NetworkConfig` shape and adds runtime status fields.
+ * The public subset of `NetworkConfig` plus runtime status fields. `rpcUrl`
+ * and `wsUrl` are left out: a provider key in either URL would be public.
  */
 const networkStatusSchema = z.strictObject({
-  // NetworkConfig fields (mirror src/types/networks.ts)
+  // Public NetworkConfig fields (mirror src/types/networks.ts)
   arbitratorAddress: z.string(),
   blockExplorerUrl: z.string().optional(),
   chainId: z.number().int(),
   contractAddress: z.string().optional(),
   createdAt: dateOrIsoString,
-  error: z.string().nullable(),
+  error: z.literal(HEALTH_RPC_CHECK_FAILED).nullable(),
   id: z.number().int().positive(),
   isActive: z.boolean(),
   isTestnet: z.boolean(),
@@ -46,21 +55,24 @@ const networkStatusSchema = z.strictObject({
   programId: z.string().optional(),
   providerChainId: z.number().int().optional(),
   providerName: z.string().optional(),
-  rpcUrl: z.string(),
   // Runtime status fields added by the health handler
   status: z.string(),
   updatedAt: dateOrIsoString,
   usdcMint: z.string().optional(),
   warning: z.string().optional(),
-  wsUrl: z.string().nullable().optional(),
 });
 
+/**
+ * Table counts are internal and withheld from the public endpoint. Each key
+ * stays, pinned to null, because the yapbay frontend Status page reads
+ * `database.counts.<table>` unguarded and would crash on a missing object.
+ */
 const dbCountsSchema = z.strictObject({
-  accounts: z.number().int().nonnegative(),
-  escrows: z.number().int().nonnegative(),
-  offers: z.number().int().nonnegative(),
-  trades: z.number().int().nonnegative(),
-  transactions: z.number().int().nonnegative(),
+  accounts: z.null(),
+  escrows: z.null(),
+  offers: z.null(),
+  trades: z.null(),
+  transactions: z.null(),
 });
 
 const versionInfoSchema = z.strictObject({
@@ -81,14 +93,6 @@ export const healthResponseSchema = z.strictObject({
   database: z.strictObject({
     counts: dbCountsSchema,
     status: z.enum(['Connected', 'Error']),
-    summary: z.strictObject({
-      accounts: z.number().int().nonnegative(),
-      escrows: z.number().int().nonnegative(),
-      offers: z.number().int().nonnegative(),
-      totalRecords: z.number().int().nonnegative(),
-      trades: z.number().int().nonnegative(),
-      transactions: z.number().int().nonnegative(),
-    }),
   }),
   dbStatus: z.enum(['Connected', 'Error']),
   eventListeners: z.strictObject({

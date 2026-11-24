@@ -100,7 +100,14 @@ const baseSchema = z
 
     // Networks / blockchain
     USE_TESTNET: boolFromString(false),
-    SOLANA_RPC_URL_DEVNET: z.string().optional(),
+    // Overrides networks.rpc_url for solana-devnet (NetworkService.resolveRpcUrl).
+    // The message never echoes the value: it holds the provider's API key.
+    SOLANA_RPC_URL_DEVNET: z
+      .string()
+      .optional()
+      .refine((v) => !v || (URL.canParse(v) && /^https?:$/.test(new URL(v).protocol)), {
+        message: 'SOLANA_RPC_URL_DEVNET must be an http(s) URL',
+      }),
     SOLANA_ARBITRATOR_KEYPAIR: z.string().optional(),
     CELO_PRIVATE_KEY: z.string().optional(),
     CONTRACT_ADDRESS: z.string().optional(),

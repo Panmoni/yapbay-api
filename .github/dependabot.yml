@@ -1,33 +1,54 @@
 version: 2
-
-# Weekly dependency and base-image updates. Minor and patch bumps arrive as
-# one grouped PR per ecosystem; each major bump gets its own PR so breaking
-# changes are reviewed one at a time. No auto-merge: every PR goes through CI
-# (including the audit gate) and a human merge.
 updates:
   - package-ecosystem: npm
     directory: /
     schedule:
       interval: weekly
-      day: monday
-    open-pull-requests-limit: 10
-    commit-message:
-      prefix: chore
-      prefix-development: chore
-      include: scope
+    assignees:
+      - georgedonnelly
     groups:
-      npm-minor-and-patch:
+      minor-and-patch:
+        applies-to: version-updates
         update-types: [minor, patch]
-
-  # Base images in the Containerfile (node:22-alpine, builder and runtime).
+      security-minor-and-patch:
+        applies-to: security-updates
+        update-types: [minor, patch]
   - package-ecosystem: docker
     directory: /
     schedule:
       interval: weekly
-      day: monday
-    commit-message:
-      prefix: chore
-      include: scope
+    assignees:
+      - georgedonnelly
     groups:
-      docker-minor-and-patch:
+      minor-and-patch:
+        applies-to: version-updates
+        update-types: [minor, patch]
+      security-minor-and-patch:
+        applies-to: security-updates
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    assignees:
+      - georgedonnelly
+    groups:
+      minor-and-patch:
+        applies-to: version-updates
+        update-types: [minor, patch]
+      security-minor-and-patch:
+        applies-to: security-updates
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /.github/actions/setup
+    schedule:
+      interval: weekly
+    assignees:
+      - georgedonnelly
+    groups:
+      minor-and-patch:
+        applies-to: version-updates
+        update-types: [minor, patch]
+      security-minor-and-patch:
+        applies-to: security-updates
         update-types: [minor, patch]

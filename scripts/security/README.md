@@ -5,8 +5,12 @@ Four layers of defense against vulnerable dependencies:
 ## 0. Dependabot
 
 [.github/dependabot.yml](../../.github/dependabot.yml) opens weekly update PRs for
-npm packages and the Containerfile base images. Minor and patch bumps are grouped
-into one PR per ecosystem; each major bump gets its own PR. Nothing auto-merges.
+npm packages, the Containerfile base images and GitHub Actions, and fix PRs when an
+alert has a patched version. Minor and patch bumps are grouped, security fixes apart
+from routine updates; each major bump gets its own PR. Nothing auto-merges.
+
+`dependabot-rollout` in the claude-area-panmoni repo generates the file and its
+`--check` compares it byte for byte, so change the script, not the file.
 
 ## Audit gate and accepted-risk allowlist
 

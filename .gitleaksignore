@@ -14,3 +14,14 @@
 
 # PAN-152: an earlier version of this file quoted that fake DSN in a comment.
 30b48f6e2451fc7a4e2ead12812d9b0697097ab2:.gitleaksignore:yapbay-postgres-dsn:4
+
+# PAN-644: fake DSNs (user "u", password "p", made-up hosts) that the test-DB
+# guard's unit tests parse. No real database uses them.
+9766f67d0ad57485e71e405699df247e31492515:src/tests/utils/testDbGuard.test.ts:yapbay-postgres-dsn:76
+03df37fc6b68c260319d5b6c8ca76986cae13bc7:src/tests/utils/testDbGuard.test.ts:yapbay-postgres-dsn:39
+03df37fc6b68c260319d5b6c8ca76986cae13bc7:src/tests/utils/testDbGuard.test.ts:yapbay-postgres-dsn:49
+03df37fc6b68c260319d5b6c8ca76986cae13bc7:src/tests/utils/testDbGuard.test.ts:yapbay-postgres-dsn:57
+03df37fc6b68c260319d5b6c8ca76986cae13bc7:src/tests/utils/testDbGuard.test.ts:yapbay-postgres-dsn:64
+03df37fc6b68c260319d5b6c8ca76986cae13bc7:src/tests/utils/testDbGuard.test.ts:yapbay-postgres-dsn:68
+03df37fc6b68c260319d5b6c8ca76986cae13bc7:src/tests/utils/testDbGuard.test.ts:yapbay-postgres-dsn:77
+03df37fc6b68c260319d5b6c8ca76986cae13bc7:src/tests/utils/testDbGuard.test.ts:yapbay-postgres-dsn:95

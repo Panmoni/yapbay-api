@@ -118,7 +118,7 @@
     "@opentelemetry/sdk-node": "^0.303.0",
     "@opentelemetry/semantic-conventions": "^1.45.0",
     "@solana/spl-token": "^0.1.8",
-    "@solana/web3.js": "^1.99.0",
+    "@solana/web3.js": "^3.2.1",
     "@types/node-cron": "^4.6.0",
     "axios": "^1.23.0",
     "bcrypt": "^6.0.0",

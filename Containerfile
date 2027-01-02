@@ -70,6 +70,13 @@ COPY --from=builder /app/dist ./dist
 COPY --from=builder /tmp/git_commit_hash /tmp/git_commit_hash
 COPY --from=builder /tmp/git_branch /tmp/git_branch
 
+# Take Alpine's security fixes that the node:22-alpine base does not carry
+# yet; a fixable HIGH/CRITICAL one fails the Trivy gate in
+# .github/workflows/image-scan.yml. Keep this below the COPY of
+# git_commit_hash: that file changes with each commit, so a deploy of a new
+# commit reruns the upgrade instead of reusing a cached layer.
+RUN apk upgrade --no-cache
+
 # Set environment variables
 ENV NODE_ENV=production
 ENV PORT=3011

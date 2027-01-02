@@ -204,10 +204,72 @@ describe('assertTestDatabase', () => {
     });
 
     it('refuses to run on an entry it cannot parse', () => {
-      for (const entry of ['db.prod:', 'db.prod:abc', 'db.prod:99999', ':5432', '[::1']) {
+      const malformed = [
+        'db.prod:',
+        'db.prod:abc',
+        'db.prod:99999',
+        ':5432',
+        '[::1',
+        '[db.prod]:5432',
+        'db.prod:5432:',
+        'db.prod:5432;db2.prod:5432',
+        'db.prod:5432 db2.prod:5432',
+        'db.prod db2.prod',
+        'user@db.prod:5432',
+        'db.prod/yapbay',
+        '*.prod',
+      ];
+      for (const entry of malformed) {
         expect(blocked('postgresql://yapbay:yapbay@localhost:5432/a_test', entry), entry).to.throw(
           /not a host or host:port/,
         );
+      }
+    });
+
+    it('does not print a connection string pasted into the blocklist', () => {
+      const url = 'postgresql://yapbay:yapbay@db.prod:5432/yapbay';
+      expect(blocked('postgresql://yapbay:yapbay@localhost:5432/a_test', `ok.example,${url}`))
+        .to.throw(/entry 2 is not a host/)
+        .with.property('message')
+        .that.does.not.contain('yapbay:yapbay');
+    });
+
+    it('matches a local entry against every other way to reach this machine', () => {
+      const targets = [
+        '/var/run/postgresql',
+        '0.0.0.0',
+        '0',
+        '127.1',
+        '127.0.0.2',
+        '::',
+        '::ffff:127.0.0.1',
+        '0:0:0:0:0:0:0:1',
+      ];
+      for (const host of targets) {
+        const url = `postgresql://yapbay:yapbay@db.example:5432/a_test?host=${host}`;
+        expect(blocked(url, '127.0.0.1:5432'), host).to.throw(/YAPBAY_PROD_DB_HOSTS/);
+      }
+      expect(
+        blocked('postgres:///a_test', '127.0.0.1:5432', { PGHOST: '/var/run/postgresql' }),
+      ).to.throw(/YAPBAY_PROD_DB_HOSTS/);
+    });
+
+    it('matches an IPv6 entry however it is written', () => {
+      const url = 'postgresql://yapbay:yapbay@[fd00::5]:5432/a_test';
+      for (const entry of ['[fd00:0:0:0:0:0:0:5]:5432', 'fd00:0::5']) {
+        expect(blocked(url, entry), entry).to.throw(/YAPBAY_PROD_DB_HOSTS/);
+      }
+    });
+
+    it("keeps the shell's entries when a .env file replaces or blanks the list", () => {
+      const POSTGRES_URL = 'postgresql://yapbay:yapbay@localhost:5432/a_test';
+      for (const loaded of ['', 'other.prod']) {
+        expect(
+          run(
+            { POSTGRES_URL, YAPBAY_PROD_DB_HOSTS: loaded },
+            { YAPBAY_PROD_DB_HOSTS: '127.0.0.1:5432' },
+          ),
+        ).to.throw(/is listed in YAPBAY_PROD_DB_HOSTS/);
       }
     });
 

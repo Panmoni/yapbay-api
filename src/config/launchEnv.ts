@@ -5,10 +5,12 @@
  */
 export interface LaunchEnv {
   NODE_ENV?: string;
+  YAPBAY_PROD_DB_HOSTS?: string;
   YAPBAY_TEST_DB_OVERRIDE?: string;
 }
 
 export const launchEnv: Readonly<LaunchEnv> = Object.freeze({
   NODE_ENV: process.env.NODE_ENV,
+  YAPBAY_PROD_DB_HOSTS: process.env.YAPBAY_PROD_DB_HOSTS,
   YAPBAY_TEST_DB_OVERRIDE: process.env.YAPBAY_TEST_DB_OVERRIDE,
 });

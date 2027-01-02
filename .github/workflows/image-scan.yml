@@ -7,9 +7,10 @@ name: Image Scan
 # OS packages in the base layer and anything else baked into the image.
 #
 # Production images are built on tucker by scripts/deploy-remote.sh from the
-# commit a push to main builds here. The base tag (node:22-alpine) floats,
-# so a deploy build can pick up a newer base layer than this run's SBOM
-# records; re-run this workflow on main to refresh it.
+# commit a push to main builds here. The base tag (node:22-alpine) floats
+# and the build runs `apk upgrade`, so a deploy build can carry other OS
+# package versions than this run's SBOM records; re-run this workflow on
+# main to refresh it.
 
 on:
   push:

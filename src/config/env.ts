@@ -1,3 +1,5 @@
+// Must stay the first import: it records the shell's values before dotenv runs.
+import './launchEnv';
 import path from 'node:path';
 import * as dotenv from 'dotenv';
 import { z } from 'zod';

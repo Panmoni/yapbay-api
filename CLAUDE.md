@@ -59,8 +59,9 @@ Put the test database URL in `.env.local` first:
 loses to them.
 
 The test-DB guard (`src/tests/utils/testDbGuard.ts`) aborts any run whose database name lacks
-`_test`, whose host is in `YAPBAY_PROD_DB_HOSTS`, or with `NODE_ENV=production`. Never point a
-test or script at a production database. Details: `src/tests/TESTING.md`.
+`_test`, whose `host` or `host:port` is in `YAPBAY_PROD_DB_HOSTS`, whose host is not local while
+that list is empty, or with `NODE_ENV=production`. Never point a test or script at a production
+database. Details: `src/tests/TESTING.md`.
 
 ## Migrate locally
 

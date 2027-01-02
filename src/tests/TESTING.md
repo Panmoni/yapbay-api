@@ -6,18 +6,21 @@ This document provides comprehensive guidance for testing the YapBay API, with a
 
 ## Test-Database Safeguard
 
-The rules live in [src/tests/utils/testDbGuard.ts](./utils/testDbGuard.ts). Mocha runs them from [src/tests/setup.ts](./setup.ts), registered via `.mocharc.json`; the standalone scripts `scripts/test-deadline.ts` and `scripts/test-escrow-monitoring.ts` run them through their first import, `scripts/lib/requireTestDb.ts`, before any DB or chain connection. The guard aborts the run unless **all** of these hold:
+The rules live in [src/tests/utils/testDbGuard.ts](./utils/testDbGuard.ts). Mocha runs them from [src/tests/setup.ts](./setup.ts), registered via `.mocharc.json`; the standalone scripts `scripts/test-deadline.ts`, `scripts/test-escrow-monitoring.ts`, `scripts/test-events.ts` and `scripts/test-multi-network.ts` run them through their first import, `scripts/lib/requireTestDb.ts`, before any DB or chain connection. The guard aborts the run unless **all** of these hold:
 
 - `POSTGRES_URL` is set and parseable.
-- `NODE_ENV` is not `production`.
-- The DB host (as pg resolves it, including a `?host=` parameter or `PGHOST` fallback) does not appear in the comma-separated `YAPBAY_PROD_DB_HOSTS` blocklist (use this to explicitly list known-prod hosts and refuse them).
+- `NODE_ENV` is not `production`, neither in the shell that launched the run nor after the `.env` files load.
+- The DB host and port (as pg resolves them, including a `?host=` parameter or a `PGHOST`/`PGPORT` fallback) match no entry in the comma-separated `YAPBAY_PROD_DB_HOSTS` blocklist. A `host` entry blocks every port; a `host:port` entry blocks only that port, so `127.0.0.1:5432` leaves the fixture on `127.0.0.1:55432` usable. Write IPv6 with a port as `[::1]:5432`. `127.0.0.1`, `::1` and `localhost` count as one host. An entry the guard cannot parse aborts the run.
+- If `YAPBAY_PROD_DB_HOSTS` is empty, the DB host is `127.0.0.1`, `::1` or `localhost`. To use a remote test database, list the production hosts first.
 - The database name ends in `_test` (e.g. `yapbay_test`).
 
-To bypass the `_test` suffix requirement during local experimentation, set `YAPBAY_TEST_DB_OVERRIDE=1`. A loud warning is logged. The production and host-blocklist checks cannot be bypassed. The standalone scripts (`test:deadline`, `test:escrow-monitoring`) ignore the override: they commit and cancel trades, so they always require a `_test` database.
+To bypass the `_test` suffix requirement during local experimentation, set `YAPBAY_TEST_DB_OVERRIDE=1` in the shell (`YAPBAY_TEST_DB_OVERRIDE=1 <cmd>`). Setting it in a `.env` file does nothing. A loud warning is logged. The other checks cannot be bypassed. The standalone scripts ignore the override: they write to the database, so they always require a `_test` one.
+
+A test database's `networks` rows should name testnets only: scripts connect to the RPC URLs stored there.
 
 Note that `.env`, `.env.<NODE_ENV>` and `.env.local` are loaded with override, so a `POSTGRES_URL=... <cmd>` shell prefix loses to them; put the test URL in `.env.local` (or a `.env.test` with `NODE_ENV=test`).
 
-The guard runs for every Mocha entrypoint that loads `.mocharc.json` or `.mocharc.integration.json` (`npm test`, `npm run test:integration`, `npm run test:blockchain`), and for `npm run test:deadline` and `npm run test:escrow-monitoring`. Profiles run with `--no-config` (`test:property`, `test:contract`, Stryker) skip it and must not touch the DB.
+The guard runs for every Mocha entrypoint that loads `.mocharc.json` or `.mocharc.integration.json` (`npm test`, `npm run test:integration`, `npm run test:blockchain`), and for the four standalone scripts above. Profiles run with `--no-config` (`test:property`, `test:contract`, Stryker) skip it and must not touch the DB.
 
 ## Coverage
 

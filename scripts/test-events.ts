@@ -2,6 +2,9 @@
 // npx ts-node --transpile-only scripts/test-events.ts
 // npm run test-events -- --persist to grab history
 
+// Must stay the first import: refuses to run against a non-test database
+// before src/db or any service is loaded.
+import './lib/requireTestDb';
 import * as dotenv from 'dotenv';
 import { CeloService } from '../src/celo';
 import { query, recordTransaction } from '../src/db';

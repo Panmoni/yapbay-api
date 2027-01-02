@@ -7,7 +7,7 @@ import compression from 'compression';
 import cors from 'cors';
 import express from 'express';
 import helmet from 'helmet';
-import cron from 'node-cron';
+import cron, { type ScheduledTask } from 'node-cron';
 import { apiAuditContext } from './auditContext';
 import pool, { warmPool } from './db';
 import { fetchSolanaEscrowBalance } from './jobs/fetchSolanaEscrowBalance';
@@ -80,7 +80,7 @@ async function startServer(): Promise<void> {
   // Cron handles are captured so graceful shutdown can stop them before
   // closing the DB pool. Without this, jobs keep firing DB writes during
   // the drain window, risking partial-commit corruption.
-  const scheduledTasks: cron.ScheduledTask[] = [];
+  const scheduledTasks: ScheduledTask[] = [];
 
   const deadlineSchedule = process.env.DEADLINE_CRON_SCHEDULE;
   if (deadlineSchedule) {
